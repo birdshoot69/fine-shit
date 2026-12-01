@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      # CI runs the same targets the README documents, so a workflow bug cannot
+      # hide behind a passing local `make test`. setup-uv is deliberately NOT given
+      # a python-version: that input creates and activates .venv itself, and the
+      # explicit `uv venv` in `make setup` then fails on the existing directory.
+      - name: Setup the pinned Python 3.11 environment
+        run: make setup
+
+      - name: Lint
+        run: make lint
+
+      - name: Test
+        run: make test

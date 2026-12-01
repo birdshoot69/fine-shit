@@ -1,0 +1,276 @@
+"""Pydantic contracts for ``configs/challenge.yaml`` and ``submissions/*/submission.yaml``.
+
+Both files are judging policy. The models below mirror SPEC.md §3.1 and §3.2 key for key and
+enforce every bound the spec states, so a malformed config or manifest fails loudly at load time
+instead of silently scoring a different challenge.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import date
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+
+TEAM_ID_PATTERN = re.compile(r"^[a-z0-9_]+$")
+PINNED_REVISION_PATTERN = re.compile(r"^[0-9a-f]{7,40}$")
+RELEASE_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SUPPORTED_DTYPES = ("bfloat16", "float16", "float32")
+
+
+class ConfigError(ValueError):
+    """A file exists but cannot be read as the contract it claims to be."""
+
+
+class StrictModel(BaseModel):
+    """Reject unknown keys: a typo in a judging config must never be silently ignored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+def default_challenge_config_path() -> Path:
+    """``configs/challenge.yaml`` of an editable install, else relative to the current directory."""
+    editable = PACKAGE_DIR.parents[1] / "configs" / "challenge.yaml"
+    if editable.is_file():
+        return editable
+    return Path("configs") / "challenge.yaml"
+
+
+def read_yaml_mapping(path: Path | str) -> dict[str, Any]:
+    """Read a YAML file that must contain a mapping at the top level."""
+    target = Path(path)
+    try:
+        text = target.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ConfigError(f"{target}: file not found") from exc
+    except OSError as exc:
+        raise ConfigError(f"{target}: cannot be read ({exc.strerror})") from exc
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{target}: invalid YAML ({exc})") from exc
+    if document is None:
+        raise ConfigError(f"{target}: file is empty")
+    if not isinstance(document, dict):
+        raise ConfigError(f"{target}: expected a YAML mapping at the top level")
+    return document
+
+
+def format_validation_error(exc: ValidationError) -> str:
+    """Flatten a pydantic error into the ``field: message; field: message`` form used everywhere."""
+    parts = []
+    for error in exc.errors():
+        location = ".".join(str(part) for part in error["loc"]) or "<root>"
+        parts.append(f"{location}: {error['msg']}")
+    return "; ".join(parts)
+
+
+class SubmissionType(StrEnum):
+    merged_hf = "merged_hf"
+    local_weights = "local_weights"
+    lora_adapter = "lora_adapter"
+
+
+class ChallengeMeta(StrictModel):
+    name: str
+    base_model: str
+    max_parameters: int = Field(gt=0)
+    allow_trust_remote_code: bool
+
+    @field_validator("base_model")
+    @classmethod
+    def _base_model_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("challenge.base_model must not be blank")
+        return value
+
+    @field_validator("allow_trust_remote_code")
+    @classmethod
+    def _never_trust_remote_code(cls, value: bool) -> bool:
+        if value:
+            raise ValueError(
+                "challenge.allow_trust_remote_code is a security invariant: the harness never "
+                "executes participant code, so this must stay false"
+            )
+        return value
+
+
+class VLLMSettings(StrictModel):
+    host: str
+    port: int = Field(ge=1, le=65535)
+    max_model_len: int = Field(gt=0)
+    gpu_memory_utilization: float = Field(gt=0, le=1)
+    dtype: str
+    startup_timeout_sec: int = Field(gt=0)
+    request_timeout_sec: int = Field(gt=0)
+    enable_reasoning_parser: bool
+
+    @field_validator("dtype")
+    @classmethod
+    def _supported_dtype(cls, value: str) -> str:
+        if value not in SUPPORTED_DTYPES:
+            raise ValueError(f"vllm.dtype must be one of {', '.join(SUPPORTED_DTYPES)}")
+        return value
+
+
+class DecodingSettings(StrictModel):
+    max_tokens: int = Field(gt=0)
+    temperature: float = Field(ge=0, le=2)
+    top_p: float = Field(gt=0, le=1)
+    seed: int
+
+
+class LiveBenchSettings(StrictModel):
+    enabled: bool
+    release_date: str
+    categories: list[str]
+    max_connections: int = Field(ge=1)
+
+    @field_validator("release_date", mode="before")
+    @classmethod
+    def _plain_date(cls, value: Any) -> Any:
+        if isinstance(value, date):
+            return value.isoformat()
+        return value
+
+    @field_validator("release_date")
+    @classmethod
+    def _release_date_shape(cls, value: str) -> str:
+        if not RELEASE_DATE_PATTERN.fullmatch(value):
+            raise ValueError(
+                "benchmarks.livebench.release_date must be an ISO date, e.g. 2024-11-25"
+            )
+        return value
+
+    @field_validator("categories")
+    @classmethod
+    def _categories(cls, value: list[str]) -> list[str]:
+        if not value:
+            raise ValueError("benchmarks.livebench.categories must name at least one category")
+        if len(set(value)) != len(value):
+            raise ValueError("benchmarks.livebench.categories must not repeat a category")
+        return value
+
+
+class SanityMMLUSettings(StrictModel):
+    dataset: str
+    subset: str
+    split: str
+    sample_size: int = Field(gt=0)
+    seed: int
+    warmup_requests: int = Field(ge=0)
+
+
+class PrivateHoldoutSettings(StrictModel):
+    enabled: bool
+    path: str
+
+
+class BenchmarksSettings(StrictModel):
+    livebench: LiveBenchSettings
+    sanity_mmlu: SanityMMLUSettings
+    private_holdout: PrivateHoldoutSettings
+
+
+class ScoringWeights(StrictModel):
+    livebench: float = Field(ge=0, le=1)
+    format_compliance: float = Field(ge=0, le=1)
+    general_retention: float = Field(ge=0, le=1)
+    inference_efficiency: float = Field(ge=0, le=1)
+
+
+class ScoringSettings(StrictModel):
+    weights: ScoringWeights
+    private_holdout_weight: float = Field(ge=0, le=1)
+    efficiency_cap_ratio: float = Field(gt=0)
+    retention_catastrophic_floor: float = Field(ge=0, le=1)
+
+    @model_validator(mode="after")
+    def _weights_are_consistent(self) -> ScoringSettings:
+        total = sum(self.weights.model_dump().values())
+        if abs(total - 1.0) > 1e-9:
+            raise ValueError(f"scoring.weights must sum to 1.0 (got {total!r})")
+        if self.private_holdout_weight > self.weights.livebench:
+            raise ValueError(
+                "scoring.private_holdout_weight cannot exceed the livebench weight it "
+                "is carved out of"
+            )
+        return self
+
+
+class ChallengeConfig(StrictModel):
+    """The single source of truth for rules, base model, weights and limits (SPEC.md §3.1)."""
+
+    challenge: ChallengeMeta
+    vllm: VLLMSettings
+    decoding: DecodingSettings
+    benchmarks: BenchmarksSettings
+    scoring: ScoringSettings
+
+    @classmethod
+    def load(cls, path: Path | str | None = None) -> ChallengeConfig:
+        target = Path(path) if path is not None else default_challenge_config_path()
+        try:
+            return cls.model_validate(read_yaml_mapping(target))
+        except ValidationError as exc:
+            raise ConfigError(f"{target}: {format_validation_error(exc)}") from exc
+
+    def fingerprint(self) -> str:
+        canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class SubmissionManifest(StrictModel):
+    """A participant's manifest (SPEC.md §3.2); the only file they submit beside the weights."""
+
+    team_id: str
+    display_name: str
+    members: list[str] = Field(default_factory=list)
+    technique: str
+    submission_type: SubmissionType
+    model_source: str
+    revision: str | None = None
+    system_prompt: str | None = None
+    notes: str | None = None
+
+    @field_validator("team_id")
+    @classmethod
+    def _team_id_shape(cls, value: str) -> str:
+        if not TEAM_ID_PATTERN.fullmatch(value):
+            raise ValueError(
+                "team_id must be lowercase alphanumeric with underscores only (e.g. team_alpha)"
+            )
+        return value
+
+    @field_validator("display_name", "technique", "model_source")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    def model_dir_name(self) -> str:
+        return self.team_id
+
+
+def load_challenge(path: Path | str | None = None) -> ChallengeConfig:
+    return ChallengeConfig.load(path)
+
+
+def load_submission(path: Path | str) -> SubmissionManifest:
+    return SubmissionManifest.model_validate(read_yaml_mapping(Path(path)))
