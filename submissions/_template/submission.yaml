@@ -1,0 +1,11 @@
+# Copy this directory to submissions/<your_team_id>/ and edit every field.
+# team_id must match the directory name: lowercase letters, digits and underscores only.
+team_id: "team_yourname"
+display_name: "Team Your Name"
+members: ["alice", "bob"]
+technique: "sft"                         # Free-form tag for leaderboard transparency (sft, dpo, grpo, distill)
+submission_type: "merged_hf"             # Enum: "merged_hf" | "local_weights" | "lora_adapter"
+model_source: "your-hf-user/qwen3-0.6b-sft"   # HF repo ID or relative path under submissions/<team_id>/
+revision: "a1b2c3d4e5f6"                 # Required commit SHA for HF repos (prevents post-deadline edits)
+system_prompt: null                      # Optional <= 512 chars; null uses default empty system prompt
+notes: "What you trained and how."

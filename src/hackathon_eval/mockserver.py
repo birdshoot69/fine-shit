@@ -4,8 +4,10 @@ It stands in for vLLM in three places: the end-to-end test, ``make demo`` and th
 test (which launches ``python -m hackathon_eval.mockserver`` as a real child process and asks it to
 ignore SIGTERM so the SIGKILL escalation is actually exercised).
 
-Responses are a pure function of the model name and the prompt, so every run produces identical
-token counts and identical compliant/non-compliant verdicts.
+Replies are a pure function of the model name, the prompt and the request's index within that
+model's stream, so a run produces identical token counts and identical compliance verdicts every
+time. ``team_beta`` is scripted to be sloppy: every fourth request is cut off at max_tokens and
+every third reasoning block is left unclosed.
 """
 
 from __future__ import annotations
@@ -30,8 +32,8 @@ THINK_OPEN = "<think" + ">"
 THINK_CLOSE = "</think" + ">"
 
 
-def scripted_reply(model: str, prompt: str) -> tuple[str, str]:
-    """``(text, finish_reason)`` for one request; deterministic for a given model and prompt."""
+def scripted_reply(model: str, prompt: str, index: int = 0) -> tuple[str, str]:
+    """``(text, finish_reason)`` for one request; deterministic for model, prompt and index."""
     if JSON_KEYS_MARKER in prompt:
         return '{"city": "Paris", "count": 3}', "stop"
     if BULLETS_MARKER in prompt:
@@ -39,11 +41,10 @@ def scripted_reply(model: str, prompt: str) -> tuple[str, str]:
     if EXACT_MARKER in prompt:
         return "Paris", "stop"
     if MMLU_MARKER in prompt:
-        bucket = sum(prompt.encode("utf-8")) % 5
         if model == "team_beta":
-            if bucket == 0:
+            if index % 4 == 3:
                 return "Answer: B", "length"
-            if bucket == 1:
+            if index % 4 == 2:
                 return f"{THINK_OPEN}I am still weighing the options. Answer: B", "stop"
             return "Answer: B", "stop"
         return f"{THINK_OPEN}One option is clearly better.{THINK_CLOSE}\nAnswer: A", "stop"
@@ -59,6 +60,16 @@ class _MockHandler(BaseHTTPRequestHandler):
     @property
     def models(self) -> list[str]:
         return list(getattr(self.server, "mock_models", ["team_alpha"]))
+
+    def _sequence(self, model: str) -> int:
+        counts = getattr(self.server, "request_counts", None)
+        lock = getattr(self.server, "request_lock", None)
+        if counts is None or lock is None:
+            return 0
+        with lock:
+            index = int(counts.get(model, 0))
+            counts[model] = index + 1
+        return index
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -98,7 +109,7 @@ class _MockHandler(BaseHTTPRequestHandler):
         prompt = "\n".join(
             str(message.get("content") or "") for message in messages if isinstance(message, dict)
         )
-        text, finish_reason = scripted_reply(model, prompt)
+        text, finish_reason = scripted_reply(model, prompt, self._sequence(model))
         prompt_tokens = max(1, len(prompt.split()))
         completion_tokens = max(1, len(text.split()))
         self._send_json(
@@ -124,6 +135,15 @@ class _MockHandler(BaseHTTPRequestHandler):
         )
 
 
+def _build_server(host: str, port: int, models: Sequence[str]) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer((host, port), _MockHandler)
+    server.mock_models = list(models)
+    server.request_counts = {}
+    server.request_lock = threading.Lock()
+    server.daemon_threads = True
+    return server
+
+
 class MockModelServer:
     """The mock server as an in-process context manager; ``port=0`` picks a free port."""
 
@@ -137,9 +157,7 @@ class MockModelServer:
         self._thread: threading.Thread | None = None
 
     def start(self) -> MockModelServer:
-        server = ThreadingHTTPServer((self.host, self.port), _MockHandler)
-        server.mock_models = list(self.models)
-        server.daemon_threads = True
+        server = _build_server(self.host, self.port, self.models)
         self._server = server
         self.port = int(server.server_address[1])
         self._thread = threading.Thread(
@@ -212,9 +230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         while True:
             time.sleep(1.0)
 
-    server = ThreadingHTTPServer((args.host, args.port), _MockHandler)
-    server.mock_models = models
-    server.daemon_threads = True
+    server = _build_server(args.host, args.port, models)
     print(f"mock: serving {models} on {args.host}:{server.server_address[1]}", flush=True)
     try:
         server.serve_forever()

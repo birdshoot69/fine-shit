@@ -82,6 +82,40 @@ def summarize_failures(failures: Sequence[CheckOutcome]) -> str:
     return "; ".join(parts)
 
 
+def error_result_payload(
+    *,
+    team_id: str,
+    status: str,
+    reason: str | None = None,
+    detail: str | None = None,
+    display_name: str | None = None,
+    technique: str | None = None,
+    submission_type: str | None = None,
+    manifest_path: str | None = None,
+    fingerprint: str | None = None,
+    dtype: str | None = None,
+    hardware: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A non-SUCCESS record, so a failed team is auditable and the batch keeps going (§5)."""
+    summary = f"{reason}: {detail}" if reason and detail else (reason or status)
+    return {
+        "schema_version": RESULT_SCHEMA_VERSION,
+        "team_id": team_id,
+        "display_name": display_name or team_id,
+        "technique": technique or "unknown",
+        "submission_type": submission_type,
+        "manifest_path": manifest_path,
+        "status": status,
+        "dtype": dtype,
+        "fingerprint": fingerprint,
+        "hardware": hardware,
+        "error": {"reason": reason, "detail": detail, "summary": summary, "checks": []},
+        "metrics": None,
+        "scoring": None,
+        "flags": [],
+    }
+
+
 def failed_result_payload(
     *,
     team_id: str,
@@ -96,25 +130,57 @@ def failed_result_payload(
     """The ``FAILED_VALIDATION`` record written instead of raising (SPEC.md §4.1)."""
     failures = [check for check in checks if check.passed is False]
     primary = failures[0] if failures else None
+    payload = error_result_payload(
+        team_id=team_id,
+        status=STATUS_FAILED_VALIDATION,
+        reason=primary.reason if primary else None,
+        detail=primary.detail if primary else None,
+        display_name=display_name,
+        technique=technique,
+        submission_type=submission_type,
+        manifest_path=manifest_path,
+        fingerprint=fingerprint,
+        dtype=dtype,
+    )
+    payload["error"]["summary"] = summarize_failures(failures)
+    payload["error"]["checks"] = [check.to_dict() for check in checks]
+    return payload
+
+
+def build_success_payload(
+    *,
+    team_id: str,
+    display_name: str,
+    technique: str,
+    submission_type: str | None,
+    manifest_path: str | None,
+    model_ref: str | None,
+    fingerprint: str | None,
+    dtype: str,
+    hardware: dict[str, Any] | None,
+    metrics: dict[str, Any],
+    scoring: dict[str, Any],
+    flags: Sequence[str],
+    wall_clock_sec: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """A scored run: the metrics, the full scoring audit trail, and what produced them."""
     return {
         "schema_version": RESULT_SCHEMA_VERSION,
         "team_id": team_id,
-        "display_name": display_name or team_id,
-        "technique": technique or "unknown",
+        "display_name": display_name,
+        "technique": technique,
         "submission_type": submission_type,
         "manifest_path": manifest_path,
-        "status": STATUS_FAILED_VALIDATION,
+        "model_ref": model_ref,
+        "status": STATUS_SUCCESS,
         "dtype": dtype,
         "fingerprint": fingerprint,
-        "error": {
-            "reason": primary.reason if primary else None,
-            "detail": primary.detail if primary else None,
-            "summary": summarize_failures(failures),
-            "checks": [check.to_dict() for check in checks],
-        },
-        "metrics": None,
-        "scoring": None,
-        "flags": [],
+        "hardware": hardware,
+        "error": None,
+        "metrics": metrics,
+        "scoring": scoring,
+        "flags": list(flags),
+        "wall_clock_sec": wall_clock_sec or {},
     }
 
 
