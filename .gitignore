@@ -1,0 +1,31 @@
+# Virtualenv and Python bytecode
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Generated evaluation artifacts (SPEC.md §2). The published leaderboard, the baseline and
+# summary.json are deliberately not ignored: they are the auditable output of a frozen config.
+results/runs/
+results/demo/
+*.eval
+*.eval.gz
+
+# Downloaded or produced model weights must never enter the repository
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.gguf
+
+# Organizer-only private holdout set (SPEC.md §2)
+eval_sets/private_holdout.jsonl

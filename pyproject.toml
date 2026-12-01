@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hackathon-eval"
+version = "1.0.0"
+description = "Deterministic evaluation and leaderboard harness for the Sub-1B LLM fine-tuning hackathon"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+keywords = ["llm", "evaluation", "vllm", "leaderboard", "hackathon"]
+classifiers = [
+  "Programming Language :: Python :: 3.11",
+  "Operating System :: POSIX :: Linux",
+]
+dependencies = [
+  "huggingface_hub>=0.24",
+  "numpy>=1.26,<3",
+  "openai>=1.40",
+  "pydantic>=2.7,<3",
+  "PyYAML>=6.0",
+  "safetensors>=0.4.3",
+  "typer>=0.12",
+]
+
+[project.optional-dependencies]
+# The default install stays fast and hermetic: `uv pip install -e ".[dev]"` pulls nothing that
+# needs a GPU, a network call or a model download for `pytest` to pass.
+dev = ["pytest>=8.0", "ruff>=0.6"]
+# cais/mmlu for Suite B (spec §4.4). Installed explicitly on the judging machine (spec §6.2).
+data = ["datasets>=2.20"]
+# GPU judging machine (spec §6.2). vLLM is launched as a subprocess, never imported by tests.
+gpu = ["vllm>=0.8.5", "transformers>=4.51.0", "pynvml"]
+# Suite A (spec §4.3). The canonical install is spec §6.2's git command for packages/livebench.
+livebench = [
+  "inspect-ai>=0.3.30",
+  "livebench @ git+https://github.com/UKGovernmentBEIS/inspect_evals.git#subdirectory=packages/livebench",
+]
+
+[project.scripts]
+hackathon-eval = "hackathon_eval.cli:app"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hackathon_eval"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
