@@ -57,3 +57,7 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# typer's public API is `param: T = typer.Option(...)`, which B008 flags on every command.
+"src/hackathon_eval/cli.py" = ["B008"]
