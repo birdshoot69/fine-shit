@@ -3,39 +3,62 @@
 from __future__ import annotations
 
 import json
+import re
 
+from typer.main import get_command
 from typer.testing import CliRunner
 
 from hackathon_eval.cli import app
 
 runner = CliRunner()
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def plain_help(*args: str) -> str:
+    """Help text with styling removed and wrapping collapsed.
+
+    Rich styles help output when it believes it is attached to a terminal, which
+    GitHub Actions makes it believe. The rendered text must not decide whether the
+    CLI contract holds.
+    """
+    result = runner.invoke(app, [*args, "--help"], terminal_width=200, color=False)
+    assert result.exit_code == 0, result.output
+    return " ".join(_ANSI.sub("", result.stdout).split())
+
+
+def option_names(command: str) -> set:
+    """Every option string a subcommand accepts, read from its parser."""
+    sub = get_command(app).commands[command]
+    names = set()
+    for param in sub.params:
+        names.update(getattr(param, "opts", ()))
+        names.update(getattr(param, "secondary_opts", ()))
+    return names
+
 
 def test_help_lists_all_five_commands():
-    result = runner.invoke(app, ["--help"])
-    assert result.exit_code == 0
+    text = plain_help()
     for command in ("validate", "baseline", "run", "run-all", "leaderboard"):
-        assert command in result.stdout
+        assert command in text
 
 
 def test_help_reports_the_version():
-    result = runner.invoke(app, ["--help"])
-    assert result.exit_code == 0
-    assert "hackathon-eval 1.0.0" in result.stdout
+    assert "hackathon-eval 1.0.0" in plain_help()
 
 
 def test_run_help_lists_its_flags():
-    result = runner.invoke(app, ["run", "--help"])
-    assert result.exit_code == 0
+    assert plain_help("run")
+    names = option_names("run")
     for flag in ("--smoke-test", "--force", "--config", "--submissions-dir", "--output-dir"):
-        assert flag in result.stdout
+        assert flag in names
 
 
 def test_run_all_help_lists_its_flags():
-    result = runner.invoke(app, ["run-all", "--help"])
-    assert result.exit_code == 0
+    assert plain_help("run-all")
+    names = option_names("run-all")
     for flag in ("--smoke-test", "--force", "--continue-on-error", "--config", "--output-dir"):
-        assert flag in result.stdout
+        assert flag in names
 
 
 def test_baseline_and_validate_help_work():
