@@ -4,7 +4,8 @@ A three-page static UI plus a small Python backend. No build step.
 
 ```bash
 # from the repository root, after `make setup`
-.venv/bin/python web/server.py
+make web
+# or: .venv/bin/python web/server.py
 # open http://127.0.0.1:8080
 ```
 

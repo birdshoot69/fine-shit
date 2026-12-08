@@ -60,10 +60,10 @@ function renderScored() {
     return;
   }
   body.innerHTML = rows
-    .map((row, index) => {
+    .map((row) => {
       const flags = row.flags.length ? `<div class="flag">${escapeHtml(row.flags.join(", "))}</div>` : "";
       return `<tr>
-        <td class="rank num">${index + 1}</td>
+        <td class="rank num">${row.rank}</td>
         <td class="team"><strong>${escapeHtml(row.display_name)}</strong><span>${escapeHtml(row.team_id)} · ${escapeHtml(row.technique)}</span></td>
         <td class="num score">${formatNumber(row.composite, 2)}</td>
         <td class="num col-livebench">${formatNumber(row.livebench, 4)}</td>
@@ -178,7 +178,9 @@ async function load() {
   try {
     await customElements.whenDefined("ui-select");
     const data = await api.get("/api/leaderboard");
-    scoredRows = (data.scored || []).map(normalize);
+    scoredRows = (data.scored || [])
+      .map(normalize)
+      .map((row, index) => ({ ...row, rank: index + 1 }));
     populateTechniques(scoredRows);
     renderScored();
     renderStats(data);

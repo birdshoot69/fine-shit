@@ -24,11 +24,12 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+
 import yaml
 
 WEB_DIR = Path(__file__).resolve().parent
@@ -53,7 +54,7 @@ _eval_lock = threading.Lock()
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 class ApiError(Exception):
@@ -334,7 +335,7 @@ def job_command(action: str, team_id: str) -> list[str]:
 
 
 def job_log_path(team_id: str, action: str) -> Path:
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     return DATA_DIR / "jobs" / f"{team_id}-{action}-{stamp}.log"
 
 
@@ -353,7 +354,8 @@ def run_job(team_id: str, action: str) -> None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         source = str(REPO_ROOT / "src")
-        env["PYTHONPATH"] = source + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        existing = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = source + (os.pathsep + existing if existing else "")
         def invoke():
             with log_path.open("w", encoding="utf-8") as log:
                 return subprocess.run(
@@ -386,7 +388,12 @@ def run_job(team_id: str, action: str) -> None:
             elif completed.returncode == 0:
                 set_status(team_id, "VALIDATED", "Validation passed")
             else:
-                set_status(team_id, "ERROR", f"Checking script failed (exit {completed.returncode}): {tail(log_path.read_text(encoding='utf-8'))}")
+                log_tail = tail(log_path.read_text(encoding="utf-8"))
+                set_status(
+                    team_id,
+                    "ERROR",
+                    f"Checking script failed (exit {completed.returncode}): {log_tail}",
+                )
         else:
             if result_path.exists():
                 import_result_file(result_path)
@@ -399,7 +406,12 @@ def run_job(team_id: str, action: str) -> None:
                 ) or "Evaluation finished"
                 set_status(team_id, str(payload.get("status") or "RUNTIME_ERROR"), detail)
             else:
-                set_status(team_id, "ERROR", f"Evaluation failed (exit {completed.returncode}): {tail(log_path.read_text(encoding='utf-8'))}")
+                log_tail = tail(log_path.read_text(encoding="utf-8"))
+                set_status(
+                    team_id,
+                    "ERROR",
+                    f"Evaluation failed (exit {completed.returncode}): {log_tail}",
+                )
     except Exception as exc:  # noqa: BLE001 - the UI needs a status, not a crash
         set_status(team_id, "ERROR", f"{type(exc).__name__}: {exc}")
     finally:
@@ -426,7 +438,7 @@ def safe_team_id(value: str) -> str:
 
 
 def safe_relative_dir(value: str) -> Path:
-    value = (value or "").strip().strip("/")
+    value = (value or "").strip()
     path = Path(value)
     if not value or not path.parts or path.is_absolute() or ".." in path.parts:
         raise ApiError(400, "model_source must be a relative path inside the submission")
@@ -450,7 +462,9 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def parse_multipart(handler: BaseHTTPRequestHandler) -> tuple[dict[str, str], list[tuple[str, cgi.FieldStorage]]]:
+def parse_multipart(
+    handler: BaseHTTPRequestHandler,
+) -> tuple[dict[str, str], list[tuple[str, cgi.FieldStorage]]]:
     content_type = handler.headers.get("Content-Type", "")
     if "multipart/form-data" not in content_type:
         raise ApiError(400, "expected multipart/form-data")
@@ -494,7 +508,9 @@ def yaml_manifest(fields: dict[str, str]) -> dict:
     )
     if is_hub:
         if not revision or not REVISION_RE.fullmatch(revision):
-            raise ApiError(400, "a Hub model needs a pinned revision of 7-40 lowercase hex characters")
+            raise ApiError(
+                400, "a Hub model needs a pinned revision of 7-40 lowercase hex characters"
+            )
     elif revision:
         raise ApiError(400, "a local submission uses revision: null")
     manifest = {
@@ -572,7 +588,7 @@ def create_submission(handler: BaseHTTPRequestHandler) -> dict:
         manifest_path.write_text(manifest_text, encoding="utf-8")
         digest = hashlib.sha256(manifest_text.encode("utf-8"))
         for item in sorted(saved_files, key=lambda entry: entry["name"]):
-            digest.update(f"{item['name']}:{item['size']}:{item['sha256']}".encode("utf-8"))
+            digest.update(f"{item['name']}:{item['size']}:{item['sha256']}".encode())
         upsert_submission(
             {
                 **manifest,
@@ -695,12 +711,22 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(404, f"submission {team_id} not found")
                 if action == "evaluate":
                     if not (RESULTS_DIR / "baseline.json").is_file():
-                        raise ApiError(409, "results/baseline.json is missing; run hackathon-eval baseline on the judging GPU first")
+                        raise ApiError(
+                            409,
+                            "results/baseline.json is missing; run hackathon-eval baseline "
+                            "on the judging GPU first",
+                        )
                     started = start_job(team_id, "evaluate")
-                    self.send_json(202, {"team_id": team_id, "status": "RUNNING" if started else "BUSY"})
+                    self.send_json(
+                        202,
+                        {"team_id": team_id, "status": "RUNNING" if started else "BUSY"},
+                    )
                     return
                 started = start_job(team_id, "check")
-                self.send_json(202, {"team_id": team_id, "status": "CHECKING" if started else "BUSY"})
+                self.send_json(
+                    202,
+                    {"team_id": team_id, "status": "CHECKING" if started else "BUSY"},
+                )
                 return
             raise ApiError(404, "not found")
         except ApiError as exc:

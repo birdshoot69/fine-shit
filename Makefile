@@ -1,7 +1,7 @@
 VENV ?= .venv
 PY := $(VENV)/bin/python
 
-.PHONY: help setup test lint demo data data-verify clean
+.PHONY: help setup test lint demo data data-verify web clean
 
 help:
 	@echo 'targets:'
@@ -30,6 +30,9 @@ data:
 
 data-verify:
 	$(PY) -m hackathon_eval.data verify
+
+web:
+	$(PY) web/server.py
 
 clean:
 	rm -rf .pytest_cache .ruff_cache
