@@ -17,12 +17,18 @@ fine-tune of `Qwen/Qwen3-0.6B`. The harness never executes participant code.
 
 ## Datasets
 
-| Suite | Dataset | Size |
-| --- | --- | --- |
-| Instruction following | LiveBench `instruction_following` (release `2024-11-25`) | 200 items |
-| Data analysis | LiveBench `data_analysis` (release `2024-11-25`) | 150 items |
-| General retention | `cais/mmlu`, subset `all`, split `test`, seed 42 | 100 items |
-| Private holdout (optional) | Organizer JSONL with exact-match, JSON-key and regex checks | configured by organizer |
+| Suite | Dataset | Total | Scored |
+| --- | --- | --- | --- |
+| Instruction following | LiveBench `instruction_following` (release `2024-11-25`) | 200 items | 60 |
+| Data analysis | LiveBench `data_analysis` (release `2024-11-25`) | 150 items | 45 |
+| General retention | `cais/mmlu`, subset `all`, split `test`, seed 42 | 100 items | 30 |
+| Private holdout (optional) | 30 MMLU items in JSONL with deterministic verifiers | 30 items | 30 |
+
+The organizer builds a deterministic 70/30 train/holdout split (`make data`, seed 42). Scoring uses
+the 30% holdout, so the default judged set is 60 instruction-following, 45 data-analysis and 30 MMLU
+items. If the holdout files are absent, the full source is scored instead (200 / 150 / 100). The
+baseline and every submission must run with the same holdout files present. The train partition is
+public and is never scored.
 
 ## What a participant submits
 
@@ -84,10 +90,10 @@ API response.
 
 | Suite | Input | Expected output | Graded by |
 | --- | --- | --- | --- |
-| LiveBench instruction following | LiveBench prompt | Free-form answer | LiveBench's programmatic per-item scorer; scores average to a category score in `[0, 1]` |
-| LiveBench data analysis | LiveBench prompt | Free-form answer | Same as above |
+| LiveBench instruction following | Instruction plus source text | Constrained free-form text | LiveBench constraint checkers; per-item scores average to a category score in `[0, 1]` |
+| LiveBench data analysis | Table or data prompt | JSON, table or join mapping | LiveBench task-specific checkers (`cta`, `tablereformat`, `tablejoin`) |
 | MMLU retention | Locked multiple-choice prompt (below) | Text ending in exactly `Answer: X`, `X` in A–D | Format parser plus exact match against the correct letter |
-| Private holdout | Organizer prompt | Text satisfying the stated format | `exact_match`, `json_keys` or `regex_and_forbidden` |
+| Private holdout | Organizer prompt | Text satisfying the stated format | `multiple_choice`, `exact_match`, `json_keys` or `regex_and_forbidden` |
 
 The MMLU prompt is fixed:
 
@@ -116,8 +122,8 @@ right.
 | Metric | What it measures | Weight |
 | --- | --- | --- |
 | LiveBench average (`B`) | Mean of the two LiveBench category scores | 0.60 |
-| Format compliance (`F`) | Share of the 100 MMLU responses that are format-compliant | 0.15 |
-| General retention (`R`) | Share of the 100 MMLU items answered correctly | 0.15 |
+| Format compliance (`F`) | Share of the scored MMLU responses that are format-compliant | 0.15 |
+| General retention (`R`) | Share of the scored MMLU items answered correctly | 0.15 |
 | Inference efficiency (`E`) | Median tokens/sec relative to the base model, capped at 1.25x | 0.10 |
 
 Composite score (0–100):
@@ -135,16 +141,16 @@ Also recorded per run: `livebench_delta` (`B − base_livebench_avg`), `median_t
 
 ## How the inference score works
 
-The inference score is not a separate benchmark. It is measured from the same 100 MMLU requests that
+The inference score is not a separate benchmark. It is measured from the same MMLU requests that
 produce the retention and format scores:
 
 1. Three warm-up requests run first and are discarded, so CUDA graph compilation and cache
    initialization do not pollute the numbers.
-2. The 100 requests then run one at a time against the served model.
+2. The scored requests then run one at a time against the served model.
 3. For each request the harness records wall-clock time with `perf_counter()` and
    `completion_tokens` from the API response.
 4. Per-request speed is `completion_tokens / elapsed_sec`; the reported `median_tps` is the median
-   across all 100 requests. `p95_latency_sec` is the nearest-rank 95th percentile of the elapsed
+   across all scored requests. `p95_latency_sec` is the nearest-rank 95th percentile of the elapsed
    times.
 5. The untouched base model is measured the same way in the same session. `run` and `run-all` refuse
    to start if `results/baseline.json` is missing, came from a different GPU, or came from a
