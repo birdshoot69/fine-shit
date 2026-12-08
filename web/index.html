@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sub-1B Fine-Tuning Hackathon</title>
+  <meta name="description" content="Deterministic evaluation and leaderboard for the Sub-1B LLM fine-tuning hackathon." />
+  <script type="module" src="https://ui-sdk.dev/web@0.js"></script>
+  <link rel="stylesheet" href="https://ui-sdk.dev/web@0.css" />
+  <link rel="stylesheet" href="assets/site.css" />
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+</head>
+<body data-page="info">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="shell">
+      <a class="brand" href="index.html">
+        <span class="brand-mark">S1B</span>
+        <span>Sub-1B Fine-Tuning<small>Hackathon evaluation</small></span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="index.html" data-nav="info">Info</a>
+        <a href="submit.html" data-nav="submit">Submit</a>
+        <a href="leaderboard.html" data-nav="leaderboard">Leaderboard</a>
+      </nav>
+    </div>
+  </header>
+  <main class="shell" id="main">
+
+<section class="hero">
+  <p class="eyebrow">Sub-1B LLM Fine-Tuning Hackathon</p>
+  <h1>Fine-tune a small model. Get a deterministic score.</h1>
+  <p class="lead">
+    Fine-tune <strong>Qwen/Qwen3-0.6B</strong>, submit merged safetensors weights or a LoRA adapter,
+    and the harness validates the checkpoint, serves it with vLLM, runs the fixed suites, and
+    publishes a leaderboard. No LLM judge and no participant code execution. The web backend writes submissions and runs the harness; the Python harness is authoritative.
+  </p>
+  <div class="actions">
+    <a class="btn primary" href="submit.html">Submit your model</a>
+    <a class="btn" href="leaderboard.html">View leaderboard</a>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <div>
+      <p class="eyebrow">Rules</p>
+      <h2>What you submit</h2>
+    </div>
+  </div>
+  <div class="grid two">
+    <article class="card">
+      <h3>Model</h3>
+      <dl class="spec-list">
+        <div><dt>Base model</dt><dd>Qwen/Qwen3-0.6B</dd></div>
+        <div><dt>Parameter limit</dt><dd>Strictly under 1,000,000,000, including a LoRA adapter</dd></div>
+        <div><dt>Format</dt><dd>Hugging Face safetensors: merged Hub repo, local checkpoint, or LoRA adapter</dd></div>
+        <div><dt>Rejected</dt><dd>GGUF, ONNX, quantized exports, remote code, and unpinned Hub revisions</dd></div>
+      </dl>
+    </article>
+    <article class="card">
+      <h3>Manifest</h3>
+      <p class="muted small">One <span class="mono">submission.yaml</span> in <span class="mono">submissions/&lt;team&gt;/</span>. The directory name is the team identifier.</p>
+      <div class="formula">display_name:
+technique:
+submission_type:
+model_source:
+revision:
+system_prompt:
+notes:</div>
+      <p class="muted small" style="margin-top:10px">Hub revisions must be a commit SHA. The system prompt is optional and capped at 512 characters.</p>
+    </article>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <div>
+      <p class="eyebrow">Evaluation</p>
+      <h2>How it is scored</h2>
+    </div>
+    <p>One submission is served alone on the judging GPU. Decoding is fixed and every failure is recorded.</p>
+  </div>
+  <div class="grid two">
+    <article class="card">
+      <h3>Composite score</h3>
+      <div class="formula">E = min(tps / base_tps, 1.25) / 1.25
+score = 100 × (0.60·B + 0.15·F + 0.15·R + 0.10·E)</div>
+      <p class="muted small" style="margin-top:10px">B = LiveBench average, F = format compliance, R = MMLU retention, E = efficiency. With the private holdout enabled, the benchmark term becomes <span class="mono">0.40·LiveBench + 0.20·Holdout</span>.</p>
+    </article>
+    <article class="card">
+      <h3>Run order</h3>
+      <ol class="steps">
+        <li><strong>Validate</strong> the manifest, path, revision, parameter count, and fingerprint. No GPU needed.</li>
+        <li><strong>Baseline</strong> the untouched base model on the same GPU and boot session.</li>
+        <li><strong>Serve</strong> the submission with vLLM at fixed decoding settings.</li>
+        <li><strong>Run</strong> LiveBench instruction-following and data-analysis, 100 MMLU items, and the optional holdout.</li>
+        <li><strong>Score</strong> from the recorded metrics and publish the leaderboard.</li>
+      </ol>
+      <div class="callout" style="margin-top:14px">
+        <strong>Private holdout.</strong> The official held-out set is organizer-only and disabled by default. Participants can run the public Suites locally.
+      </div>
+    </article>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <div>
+      <p class="eyebrow">Before the deadline</p>
+      <h2>Run it yourself</h2>
+    </div>
+    <p>The Python harness is the source of truth. The submit page writes the manifest and uploads, runs validation, and the leaderboard imports harness results.</p>
+  </div>
+  <div class="grid two">
+    <article class="card">
+      <h3>Validate, no GPU</h3>
+      <div class="formula">hackathon-eval validate submissions/team_name/submission.yaml</div>
+    </article>
+    <article class="card">
+      <h3>Smoke test on a free T4</h3>
+      <div class="formula">bash colab/setup_colab.sh
+bash colab/run_eval.sh baseline --smoke-test
+bash colab/run_eval.sh run team_name --smoke-test</div>
+      <p class="muted small" style="margin-top:10px">Baseline and team must share the same GPU and session.</p>
+    </article>
+  </div>
+</section>
+
+
+  </main>
+  <footer>
+    <div class="shell">
+      <span>Deterministic evaluation harness · no LLM judge · no participant code executed.</span>
+      <span><a href="leaderboard.html">Leaderboard</a> · <a href="submit.html">Submit a model</a> · <span data-year></span></span>
+    </div>
+  </footer>
+  <script type="module">
+    import { setActiveNav } from "./assets/ui.js";
+    setActiveNav();
+  </script>
+</body>
+</html>

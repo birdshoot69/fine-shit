@@ -1,0 +1,742 @@
+#!/usr/bin/env python3
+"""Simple hackathon web backend.
+
+Serves the static site in ``web/``, stores submissions and imported harness results in a
+server-side SQLite database, and launches the real harness as a subprocess:
+
+- ``hackathon-eval validate`` when a submission is created or re-checked.
+- ``hackathon-eval run`` when an organizer clicks Evaluate.
+
+The harness remains the source of truth. This server only moves files, records status, and
+imports ``results/runs/<team>/result.json`` into the leaderboard.
+"""
+
+from __future__ import annotations
+
+import cgi
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+import yaml
+
+WEB_DIR = Path(__file__).resolve().parent
+REPO_ROOT = WEB_DIR.parent
+SUBMISSIONS_DIR = REPO_ROOT / "submissions"
+RESULTS_DIR = REPO_ROOT / "results"
+DATA_DIR = WEB_DIR / "data"
+DB_PATH = Path(os.environ.get("HACKATHON_DB", DATA_DIR / "hackathon.sqlite"))
+CONFIG_PATH = Path(os.environ.get("CHALLENGE_CONFIG", REPO_ROOT / "configs" / "challenge.yaml"))
+HOST = os.environ.get("HOST", "127.0.0.1")
+PORT = int(os.environ.get("PORT", "8080"))
+MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", str(10 * 1024**3)))
+TEAM_RE = re.compile(r"^[a-z0-9_]+$")
+REVISION_RE = re.compile(r"^[0-9a-f]{7,40}$")
+SUBMISSION_TYPES = {"merged_hf", "local_weights", "lora_adapter"}
+LOCAL_TYPES = {"local_weights", "lora_adapter"}
+ACTIVE_STATUSES = {"PENDING", "CHECKING", "RUNNING", "QUEUED", "VALIDATED"}
+
+_jobs: dict[str, str] = {}
+_jobs_lock = threading.Lock()
+_eval_lock = threading.Lock()
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def connect() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    with connect() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS submissions (
+              team_id TEXT PRIMARY KEY,
+              display_name TEXT NOT NULL,
+              technique TEXT NOT NULL,
+              submission_type TEXT NOT NULL,
+              model_source TEXT NOT NULL,
+              revision TEXT,
+              system_prompt TEXT,
+              notes TEXT,
+              files TEXT NOT NULL DEFAULT '[]',
+              weights_bytes INTEGER NOT NULL DEFAULT 0,
+              fingerprint TEXT,
+              status TEXT NOT NULL DEFAULT 'PENDING',
+              detail TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS results (
+              team_id TEXT PRIMARY KEY,
+              payload TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+            """
+        )
+    import_results()
+
+
+def row_to_submission(row: sqlite3.Row) -> dict:
+    return {
+        "team_id": row["team_id"],
+        "display_name": row["display_name"],
+        "technique": row["technique"],
+        "submission_type": row["submission_type"],
+        "model_source": row["model_source"],
+        "revision": row["revision"],
+        "system_prompt": row["system_prompt"],
+        "notes": row["notes"],
+        "files": json.loads(row["files"] or "[]"),
+        "weights_bytes": row["weights_bytes"],
+        "fingerprint": row["fingerprint"],
+        "status": row["status"],
+        "detail": row["detail"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def result_payload(payload_text: str) -> dict:
+    payload = json.loads(payload_text)
+    if not isinstance(payload, dict):
+        raise ValueError("result.json is not an object")
+    return payload
+
+
+def read_results() -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute("SELECT team_id, payload FROM results").fetchall()
+    results = []
+    for row in rows:
+        try:
+            payload = result_payload(row["payload"])
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        payload.setdefault("team_id", row["team_id"])
+        results.append(payload)
+    return results
+
+
+def read_submissions() -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM submissions ORDER BY created_at DESC").fetchall()
+    return [row_to_submission(row) for row in rows]
+
+
+def read_submission(team_id: str) -> dict | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM submissions WHERE team_id = ?", (team_id,)).fetchone()
+    return row_to_submission(row) if row else None
+
+
+def read_result(team_id: str) -> dict | None:
+    with connect() as conn:
+        row = conn.execute("SELECT payload FROM results WHERE team_id = ?", (team_id,)).fetchone()
+    if not row:
+        return None
+    try:
+        payload = result_payload(row["payload"])
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    payload.setdefault("team_id", team_id)
+    return payload
+
+
+def set_status(team_id: str, status: str, detail: str | None = None) -> None:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE submissions SET status = ?, detail = ?, updated_at = ? WHERE team_id = ?",
+            (status, detail, utc_now(), team_id),
+        )
+
+
+def upsert_submission(payload: dict) -> None:
+    now = utc_now()
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO submissions
+              (team_id, display_name, technique, submission_type, model_source, revision,
+               system_prompt, notes, files, weights_bytes, fingerprint, status, detail,
+               created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload["team_id"],
+                payload["display_name"],
+                payload["technique"],
+                payload["submission_type"],
+                payload["model_source"],
+                payload.get("revision"),
+                payload.get("system_prompt"),
+                payload.get("notes"),
+                json.dumps(payload.get("files", [])),
+                payload.get("weights_bytes", 0),
+                payload.get("fingerprint"),
+                payload.get("status", "PENDING"),
+                payload.get("detail"),
+                now,
+                now,
+            ),
+        )
+
+
+def upsert_result(team_id: str, payload: dict) -> None:
+    payload = dict(payload)
+    payload.setdefault("team_id", team_id)
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO results (team_id, payload, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(team_id) DO UPDATE SET payload = excluded.payload, "
+            "updated_at = excluded.updated_at",
+            (team_id, json.dumps(payload, indent=2), utc_now()),
+        )
+        status = str(payload.get("status") or "RUNTIME_ERROR")
+        detail = None
+        error = payload.get("error") or {}
+        if isinstance(error, dict):
+            detail = error.get("summary") or error.get("detail") or error.get("reason")
+        conn.execute(
+            "UPDATE submissions SET status = ?, detail = ?, updated_at = ? WHERE team_id = ?",
+            (status, detail, utc_now(), team_id),
+        )
+
+
+def import_result_file(path: Path) -> dict | None:
+    try:
+        payload = result_payload(path.read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+    team_id = str(payload.get("team_id") or path.parent.name)
+    upsert_result(team_id, payload)
+    return payload
+
+
+def import_results() -> None:
+    runs = RESULTS_DIR / "runs"
+    if not runs.is_dir():
+        return
+    for path in sorted(runs.glob("*/result.json")):
+        import_result_file(path)
+
+
+def baseline_payload() -> dict | None:
+    path = RESULTS_DIR / "baseline.json"
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def leaderboard_payload() -> dict:
+    results = read_results()
+    submissions = read_submissions()
+    by_team = {str(item.get("team_id")): item for item in results}
+    scored = [item for item in results if item.get("status") == "SUCCESS"]
+    failed = [item for item in results if item.get("status") != "SUCCESS"]
+    pending = []
+    for submission in submissions:
+        team_id = submission["team_id"]
+        result = by_team.get(team_id)
+        if result is None or result.get("status") != "SUCCESS":
+            if result is None:
+                pending.append(submission)
+    def number(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return 0.0
+    scored.sort(
+        key=lambda item: (
+            -number((item.get("scoring") or {}).get("composite_score")),
+            -number((item.get("metrics") or {}).get("livebench_avg")),
+            -number((item.get("metrics") or {}).get("retention_accuracy")),
+            -number((item.get("metrics") or {}).get("median_tps")),
+        )
+    )
+    return {
+        "scored": scored,
+        "failed": failed,
+        "pending": pending,
+        "submissions": submissions,
+        "baseline": baseline_payload(),
+        "counts": {
+            "scored": len(scored),
+            "failed": len(failed),
+            "pending": len(pending),
+        },
+        "updated_at": utc_now(),
+    }
+
+
+def cli_command() -> list[str]:
+    override = os.environ.get("HACKATHON_EVAL")
+    if override:
+        return shlex.split(override)
+    venv_cli = REPO_ROOT / ".venv" / "bin" / "hackathon-eval"
+    if venv_cli.is_file():
+        return [str(venv_cli)]
+    return [sys.executable, "-m", "hackathon_eval.cli"]
+
+
+def job_command(action: str, team_id: str) -> list[str]:
+    base = cli_command()
+    if action == "check":
+        manifest = SUBMISSIONS_DIR / team_id / "submission.yaml"
+        return base + [
+            "validate",
+            str(manifest),
+            "--config",
+            str(CONFIG_PATH),
+            "--output-dir",
+            str(RESULTS_DIR),
+        ]
+    if action == "evaluate":
+        return base + [
+            "run",
+            team_id,
+            "--force",
+            "--config",
+            str(CONFIG_PATH),
+            "--output-dir",
+            str(RESULTS_DIR),
+        ]
+    raise ValueError(f"unknown action {action!r}")
+
+
+def job_log_path(team_id: str, action: str) -> Path:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return DATA_DIR / "jobs" / f"{team_id}-{action}-{stamp}.log"
+
+
+def tail(text: str, limit: int = 1200) -> str:
+    text = text.strip()
+    return text[-limit:] if text else ""
+
+
+def run_job(team_id: str, action: str) -> None:
+    result_path = RESULTS_DIR / "runs" / team_id / "result.json"
+    try:
+        if action in {"check", "evaluate"} and result_path.exists():
+            result_path.unlink()
+        cmd = job_command(action, team_id)
+        log_path = job_log_path(team_id, action)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        source = str(REPO_ROOT / "src")
+        env["PYTHONPATH"] = source + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        def invoke():
+            with log_path.open("w", encoding="utf-8") as log:
+                return subprocess.run(
+                    cmd,
+                    cwd=str(REPO_ROOT),
+                    env=env,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    check=False,
+                )
+
+        if action == "evaluate":
+            with _eval_lock:
+                completed = invoke()
+        else:
+            completed = invoke()
+        if action == "check":
+            if result_path.exists():
+                import_result_file(result_path)
+                payload = read_result(team_id) or {}
+                status = str(payload.get("status") or "FAILED_VALIDATION")
+                error = payload.get("error") or {}
+                detail = (
+                    error.get("summary") or error.get("detail") or error.get("reason")
+                    if isinstance(error, dict)
+                    else None
+                ) or ("Validation passed" if completed.returncode == 0 else "Validation failed")
+                set_status(team_id, status, detail)
+            elif completed.returncode == 0:
+                set_status(team_id, "VALIDATED", "Validation passed")
+            else:
+                set_status(team_id, "ERROR", f"Checking script failed (exit {completed.returncode}): {tail(log_path.read_text(encoding='utf-8'))}")
+        else:
+            if result_path.exists():
+                import_result_file(result_path)
+                payload = read_result(team_id) or {}
+                error = payload.get("error") or {}
+                detail = (
+                    error.get("summary") or error.get("detail") or error.get("reason")
+                    if isinstance(error, dict)
+                    else None
+                ) or "Evaluation finished"
+                set_status(team_id, str(payload.get("status") or "RUNTIME_ERROR"), detail)
+            else:
+                set_status(team_id, "ERROR", f"Evaluation failed (exit {completed.returncode}): {tail(log_path.read_text(encoding='utf-8'))}")
+    except Exception as exc:  # noqa: BLE001 - the UI needs a status, not a crash
+        set_status(team_id, "ERROR", f"{type(exc).__name__}: {exc}")
+    finally:
+        with _jobs_lock:
+            _jobs.pop(team_id, None)
+
+
+def start_job(team_id: str, action: str) -> bool:
+    with _jobs_lock:
+        if team_id in _jobs:
+            return False
+        _jobs[team_id] = action
+    set_status(team_id, "CHECKING" if action == "check" else "RUNNING", f"{action} started")
+    thread = threading.Thread(target=run_job, args=(team_id, action), daemon=True)
+    thread.start()
+    return True
+
+
+def safe_team_id(value: str) -> str:
+    value = (value or "").strip()
+    if not TEAM_RE.fullmatch(value):
+        raise ApiError(400, "team_id must use lowercase letters, digits, and underscores only")
+    return value
+
+
+def safe_relative_dir(value: str) -> Path:
+    value = (value or "").strip().strip("/")
+    path = Path(value)
+    if not value or not path.parts or path.is_absolute() or ".." in path.parts:
+        raise ApiError(400, "model_source must be a relative path inside the submission")
+    return path
+
+
+def safe_filename(value: str) -> str:
+    name = Path(value or "").name
+    if not name or name in {".", ".."}:
+        raise ApiError(400, "uploaded file has no usable name")
+    if not name.lower().endswith((".safetensors", ".json")):
+        raise ApiError(400, f"{name}: only .safetensors and .json files are accepted")
+    return name
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def parse_multipart(handler: BaseHTTPRequestHandler) -> tuple[dict[str, str], list[tuple[str, cgi.FieldStorage]]]:
+    content_type = handler.headers.get("Content-Type", "")
+    if "multipart/form-data" not in content_type:
+        raise ApiError(400, "expected multipart/form-data")
+    length = int(handler.headers.get("Content-Length") or 0)
+    if length <= 0:
+        raise ApiError(400, "empty request body")
+    if length > MAX_UPLOAD_BYTES:
+        raise ApiError(413, "upload is larger than MAX_UPLOAD_BYTES")
+    form = cgi.FieldStorage(
+        fp=handler.rfile,
+        headers=handler.headers,
+        environ={
+            "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": content_type,
+            "CONTENT_LENGTH": str(length),
+        },
+    )
+    fields: dict[str, str] = {}
+    files: list[tuple[str, cgi.FieldStorage]] = []
+    for key in form.keys():
+        item = form[key]
+        items = item if isinstance(item, list) else [item]
+        for part in items:
+            if part.filename:
+                files.append((key, part))
+            else:
+                fields[key] = part.value
+    return fields, files
+
+
+def yaml_manifest(fields: dict[str, str]) -> dict:
+    submission_type = fields.get("submission_type", "")
+    if submission_type not in SUBMISSION_TYPES:
+        raise ApiError(400, "submission_type must be merged_hf, local_weights, or lora_adapter")
+    revision = (fields.get("revision") or "").strip().lower() or None
+    model_source = (fields.get("model_source") or "").strip()
+    if not model_source:
+        raise ApiError(400, "model_source is required")
+    is_hub = submission_type == "merged_hf" or (
+        submission_type == "lora_adapter" and bool(revision)
+    )
+    if is_hub:
+        if not revision or not REVISION_RE.fullmatch(revision):
+            raise ApiError(400, "a Hub model needs a pinned revision of 7-40 lowercase hex characters")
+    elif revision:
+        raise ApiError(400, "a local submission uses revision: null")
+    manifest = {
+        "display_name": (fields.get("display_name") or "").strip(),
+        "technique": (fields.get("technique") or "").strip(),
+        "submission_type": submission_type,
+        "model_source": model_source,
+        "revision": revision,
+        "system_prompt": (fields.get("system_prompt") or "").strip() or None,
+        "notes": (fields.get("notes") or "").strip() or None,
+    }
+    if not manifest["display_name"] or not manifest["technique"]:
+        raise ApiError(400, "display_name and technique are required")
+    if manifest["system_prompt"] and len(manifest["system_prompt"]) > 512:
+        raise ApiError(400, "system_prompt must be 512 characters or fewer")
+    return manifest
+
+
+def create_submission(handler: BaseHTTPRequestHandler) -> dict:
+    fields, uploads = parse_multipart(handler)
+    team_id = safe_team_id(fields.get("team_id", ""))
+    manifest = yaml_manifest(fields)
+    submission_type = manifest["submission_type"]
+    team_dir = SUBMISSIONS_DIR / team_id
+
+    if read_submission(team_id) is not None or team_dir.exists():
+        raise ApiError(409, f"submission directory or record for {team_id} already exists")
+
+    is_local = submission_type == "local_weights" or (
+        submission_type == "lora_adapter" and not manifest["revision"]
+    )
+    try:
+        if is_local:
+            relative = safe_relative_dir(manifest["model_source"])
+            manifest["model_source"] = relative.as_posix()
+            destination_dir = team_dir / relative
+        else:
+            destination_dir = team_dir / "uploads"
+        destination_dir.mkdir(parents=True, exist_ok=False)
+
+        saved_files = []
+        total = 0
+        for _key, part in uploads:
+            name = safe_filename(part.filename)
+            target = destination_dir / name
+            if target.exists():
+                raise ApiError(400, f"duplicate uploaded filename {name}")
+            with target.open("wb") as output:
+                while True:
+                    chunk = part.file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_UPLOAD_BYTES:
+                        raise ApiError(413, "upload is larger than MAX_UPLOAD_BYTES")
+                    output.write(chunk)
+            saved_files.append(
+                {"name": name, "size": target.stat().st_size, "sha256": sha256_file(target)}
+            )
+
+        names = [item["name"].lower() for item in saved_files]
+        if submission_type == "local_weights":
+            if "config.json" not in names:
+                raise ApiError(400, "local_weights needs config.json")
+            if not any(name.endswith(".safetensors") for name in names):
+                raise ApiError(400, "local_weights needs at least one .safetensors file")
+        if submission_type == "lora_adapter" and is_local:
+            if "adapter_config.json" not in names:
+                raise ApiError(400, "a local lora_adapter needs adapter_config.json")
+            if not any(re.fullmatch(r"adapter_model.*\.safetensors", name) for name in names):
+                raise ApiError(400, "a local lora_adapter needs adapter_model*.safetensors")
+
+        manifest_text = yaml.safe_dump(manifest, sort_keys=False, allow_unicode=True)
+        manifest_path = team_dir / "submission.yaml"
+        manifest_path.write_text(manifest_text, encoding="utf-8")
+        digest = hashlib.sha256(manifest_text.encode("utf-8"))
+        for item in sorted(saved_files, key=lambda entry: entry["name"]):
+            digest.update(f"{item['name']}:{item['size']}:{item['sha256']}".encode("utf-8"))
+        upsert_submission(
+            {
+                **manifest,
+                "team_id": team_id,
+                "files": saved_files,
+                "weights_bytes": total,
+                "fingerprint": f"sha256:{digest.hexdigest()}",
+                "status": "PENDING",
+                "detail": "Submitted; checking queued",
+            }
+        )
+    except Exception:
+        shutil.rmtree(team_dir, ignore_errors=True)
+        raise
+
+    start_job(team_id, "check")
+    return {"team_id": team_id, "status": "CHECKING", "manifest": manifest}
+
+
+def delete_submission(team_id: str) -> None:
+    team_id = safe_team_id(team_id)
+    with connect() as conn:
+        conn.execute("DELETE FROM submissions WHERE team_id = ?", (team_id,))
+        conn.execute("DELETE FROM results WHERE team_id = ?", (team_id,))
+    result_path = RESULTS_DIR / "runs" / team_id / "result.json"
+    if result_path.exists():
+        result_path.unlink()
+    team_dir = SUBMISSIONS_DIR / team_id
+    if team_dir.is_dir():
+        shutil.rmtree(team_dir)
+
+
+def serve_static(handler: BaseHTTPRequestHandler, path: str) -> None:
+    relative = path.lstrip("/") or "index.html"
+    target = (WEB_DIR / relative).resolve()
+    try:
+        target.relative_to(WEB_DIR.resolve())
+    except ValueError:
+        handler.send_error(HTTPStatus.FORBIDDEN)
+        return
+    if not target.is_file():
+        handler.send_error(HTTPStatus.NOT_FOUND)
+        return
+    body = target.read_bytes()
+    import mimetypes
+    content_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+    handler.send_response(HTTPStatus.OK)
+    handler.send_header("Content-Type", content_type)
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "HackathonWeb/1.0"
+
+    def log_message(self, fmt: str, *args) -> None:
+        print(f"[web] {fmt % args}")
+
+    def send_json(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, indent=2).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def api_error(self, exc: ApiError) -> None:
+        self.send_json(exc.status, {"error": exc.message})
+
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/api/leaderboard":
+            try:
+                self.send_json(200, leaderboard_payload())
+            except Exception as exc:  # noqa: BLE001
+                self.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+            return
+        if path == "/api/export":
+            if not DB_PATH.is_file():
+                self.send_error(404, "database not created yet")
+                return
+            body = DB_PATH.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.sqlite3")
+            self.send_header("Content-Disposition", "attachment; filename=hackathon.sqlite")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path.startswith("/api/submissions/"):
+            team_id = safe_team_id(path.rsplit("/", 1)[-1])
+            submission = read_submission(team_id)
+            if not submission:
+                self.api_error(ApiError(404, f"submission {team_id} not found"))
+                return
+            self.send_json(200, {"submission": submission, "result": read_result(team_id)})
+            return
+        if path == "/api/submissions":
+            self.send_json(200, {"submissions": read_submissions()})
+            return
+        serve_static(self, path)
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        try:
+            if path == "/api/submissions":
+                result = create_submission(self)
+                self.send_json(202, result)
+                return
+            if path.startswith("/api/submissions/"):
+                parts = path.strip("/").split("/")
+                team_id = safe_team_id(parts[2])
+                action = parts[3] if len(parts) > 3 else ""
+                if action not in {"check", "evaluate"}:
+                    raise ApiError(404, "unknown action")
+                if read_submission(team_id) is None:
+                    raise ApiError(404, f"submission {team_id} not found")
+                if action == "evaluate":
+                    if not (RESULTS_DIR / "baseline.json").is_file():
+                        raise ApiError(409, "results/baseline.json is missing; run hackathon-eval baseline on the judging GPU first")
+                    started = start_job(team_id, "evaluate")
+                    self.send_json(202, {"team_id": team_id, "status": "RUNNING" if started else "BUSY"})
+                    return
+                started = start_job(team_id, "check")
+                self.send_json(202, {"team_id": team_id, "status": "CHECKING" if started else "BUSY"})
+                return
+            raise ApiError(404, "not found")
+        except ApiError as exc:
+            self.api_error(exc)
+        except Exception as exc:  # noqa: BLE001
+            self.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+    def do_DELETE(self) -> None:
+        path = urlparse(self.path).path
+        if path.startswith("/api/submissions/"):
+            try:
+                team_id = safe_team_id(path.rsplit("/", 1)[-1])
+                delete_submission(team_id)
+                self.send_json(200, {"team_id": team_id, "status": "DELETED"})
+            except ApiError as exc:
+                self.api_error(exc)
+            except Exception as exc:  # noqa: BLE001
+                self.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+            return
+        self.send_error(404)
+
+
+def main() -> int:
+    init_db()
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"serving {WEB_DIR} at http://{HOST}:{PORT}")
+    print(f"database {DB_PATH}")
+    print(f"checking command: {' '.join(cli_command())}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopped")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

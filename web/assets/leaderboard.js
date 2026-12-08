@@ -1,0 +1,231 @@
+import { toast } from "https://ui-sdk.dev/web@0/toast.js";
+import { api } from "./api.js";
+import { escapeHtml, formatDate, formatNumber, formatPct, formatSigned } from "./ui.js";
+
+const body = document.getElementById("leaderboard-body");
+const queueBody = document.getElementById("queue-body");
+const search = document.getElementById("search");
+const techniqueFilter = document.getElementById("technique-filter");
+const tableCount = document.getElementById("table-count");
+const dataNote = document.getElementById("data-note");
+
+let scoredRows = [];
+let selectedTechnique = "__all__";
+let pollTimer = null;
+
+const TYPE_LABELS = {
+  merged_hf: "Hub · merged",
+  local_weights: "Local · merged",
+  lora_adapter: "LoRA",
+};
+
+function normalize(payload) {
+  const metrics = payload.metrics || {};
+  const scoring = payload.scoring || {};
+  return {
+    ...payload,
+    display_name: payload.display_name || payload.team_id || "unknown",
+    technique: payload.technique || "unknown",
+    composite: Number(scoring.composite_score ?? 0),
+    livebench: Number(metrics.livebench_avg ?? 0),
+    delta: Number(scoring.livebench_delta ?? 0),
+    format: Number(metrics.format_compliance_rate ?? 0),
+    retention: Number(metrics.retention_accuracy ?? 0),
+    tps: Number(metrics.median_tps ?? 0),
+    flags: Array.isArray(payload.flags) ? payload.flags : [],
+  };
+}
+
+function errorDetail(payload) {
+  const error = payload?.error || {};
+  return String(error.summary || error.detail || error.reason || payload?.status || "n/a");
+}
+
+function filteredRows() {
+  const query = search.value.trim().toLowerCase();
+  return scoredRows.filter((row) => {
+    if (selectedTechnique !== "__all__" && row.technique !== selectedTechnique) return false;
+    if (!query) return true;
+    return [row.team_id, row.display_name, row.technique].some((value) =>
+      String(value ?? "").toLowerCase().includes(query),
+    );
+  });
+}
+
+function renderScored() {
+  const rows = filteredRows();
+  tableCount.textContent = `${rows.length} entr${rows.length === 1 ? "y" : "ies"}`;
+  if (rows.length === 0) {
+    body.innerHTML = '<tr><td colspan="9" class="empty">No scored teams match the current filters.</td></tr>';
+    return;
+  }
+  body.innerHTML = rows
+    .map((row, index) => {
+      const flags = row.flags.length ? `<div class="flag">${escapeHtml(row.flags.join(", "))}</div>` : "";
+      return `<tr>
+        <td class="rank num">${index + 1}</td>
+        <td class="team"><strong>${escapeHtml(row.display_name)}</strong><span>${escapeHtml(row.team_id)} · ${escapeHtml(row.technique)}</span></td>
+        <td class="num score">${formatNumber(row.composite, 2)}</td>
+        <td class="num col-livebench">${formatNumber(row.livebench, 4)}</td>
+        <td class="num col-delta">${formatSigned(row.delta, 4)}</td>
+        <td class="num col-format">${formatPct(row.format)}</td>
+        <td class="num col-retention">${formatPct(row.retention)}</td>
+        <td class="num col-tps">${formatNumber(row.tps, 1)}</td>
+        <td><span class="badge good">Scored</span>${flags}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+function renderQueue(data) {
+  const submissions = new Map((data.submissions || []).map((item) => [item.team_id, item]));
+  const queue = [];
+  for (const submission of data.pending || []) {
+    queue.push({
+      team_id: submission.team_id,
+      submission,
+      status: submission.status || "PENDING",
+      detail: submission.detail || "",
+      updated: submission.updated_at || submission.created_at,
+    });
+  }
+  for (const result of data.failed || []) {
+    const submission = submissions.get(result.team_id) || null;
+    queue.push({
+      team_id: result.team_id || "unknown",
+      submission,
+      status: result.status || "ERROR",
+      detail: errorDetail(result),
+      updated: submission?.updated_at || result.updated_at || "",
+    });
+  }
+  queue.sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
+  document.getElementById("stat-queue").textContent = String(queue.length);
+
+  if (queue.length === 0) {
+    queueBody.innerHTML = '<tr><td colspan="7" class="empty">Queue is empty.</td></tr>';
+    return;
+  }
+
+  queueBody.innerHTML = queue
+    .map((item) => {
+      const submission = item.submission;
+      const type = submission ? (TYPE_LABELS[submission.submission_type] || submission.submission_type) : "—";
+      const source = submission?.model_source || "—";
+      const detail = item.detail || "—";
+      const actions = submission
+        ? `<div class="row-actions">
+             <button type="button" class="text-button" data-action="check" data-team="${escapeHtml(item.team_id)}">Check</button>
+             <button type="button" class="text-button" data-action="evaluate" data-team="${escapeHtml(item.team_id)}">Evaluate</button>
+             <button type="button" class="text-button" data-action="remove" data-team="${escapeHtml(item.team_id)}">Remove</button>
+           </div>`
+        : '<span class="muted small">no submission record</span>';
+      const badgeClass = item.status === "SUCCESS" || item.status === "VALIDATED" ? "good" : "pending";
+      return `<tr>
+        <td class="team"><strong>${escapeHtml(submission?.display_name || item.team_id)}</strong><span class="mono">${escapeHtml(item.team_id)}</span></td>
+        <td><span class="badge ${badgeClass}">${escapeHtml(item.status)}</span></td>
+        <td class="col-type">${escapeHtml(type)}</td>
+        <td class="mono col-source">${escapeHtml(source)}</td>
+        <td>${escapeHtml(formatDate(item.updated))}</td>
+        <td class="col-detail" title="${escapeHtml(detail)}">${escapeHtml(detail.length > 90 ? `${detail.slice(0, 90)}…` : detail)}</td>
+        <td>${actions}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+function renderStats(data) {
+  document.getElementById("stat-scored").textContent = String((data.scored || []).length);
+  document.getElementById("stat-top").textContent =
+    scoredRows.length > 0 ? formatNumber(scoredRows[0].composite, 2) : "n/a";
+  const bestDelta = scoredRows.reduce((best, row) => (best == null || row.delta > best ? row.delta : best), null);
+  document.getElementById("stat-delta").textContent = bestDelta == null ? "n/a" : formatSigned(bestDelta, 4);
+}
+
+function renderBaseline(data) {
+  const baseline = data.baseline;
+  if (!baseline) {
+    dataNote.innerHTML = 'No <span class="mono">results/baseline.json</span> yet. Evaluation needs a baseline on the judging GPU.';
+    return;
+  }
+  const metrics = baseline.metrics || {};
+  const hardware = baseline.hardware || {};
+  dataNote.innerHTML = `Baseline: <span class="mono">${escapeHtml(baseline.base_model || "base model")}</span> on ${escapeHtml(hardware.gpu_name || "unknown GPU")}, ${escapeHtml(baseline.dtype || "unknown dtype")} — LiveBench ${formatNumber(metrics.livebench_avg, 4)}, retention ${formatPct(metrics.retention_accuracy)}, ${formatNumber(metrics.median_tps, 1)} tok/s.`;
+}
+
+function populateTechniques(rows) {
+  const current = selectedTechnique;
+  const techniques = [...new Set(rows.map((row) => row.technique).filter(Boolean))].sort();
+  const content = techniqueFilter.querySelector("ui-select-content");
+  content.innerHTML =
+    '<ui-select-item value="__all__">All techniques</ui-select-item>' +
+    techniques
+      .map(
+        (technique) =>
+          `<ui-select-item value="${escapeHtml(technique)}">${escapeHtml(technique)}</ui-select-item>`,
+      )
+      .join("");
+  selectedTechnique = techniques.includes(current) ? current : "__all__";
+  techniqueFilter.value = selectedTechnique;
+}
+
+function setPolling(active) {
+  if (pollTimer) window.clearInterval(pollTimer);
+  pollTimer = active ? window.setInterval(load, 5000) : null;
+}
+
+async function load() {
+  try {
+    await customElements.whenDefined("ui-select");
+    const data = await api.get("/api/leaderboard");
+    scoredRows = (data.scored || []).map(normalize);
+    populateTechniques(scoredRows);
+    renderScored();
+    renderStats(data);
+    renderQueue(data);
+    renderBaseline(data);
+    const active = [...(data.pending || []), ...(data.failed || [])].some((item) =>
+      ["PENDING", "CHECKING", "RUNNING", "QUEUED"].includes(String(item.status || "")),
+    );
+    setPolling(active);
+  } catch (error) {
+    console.error(error);
+    body.innerHTML = `<tr><td colspan="9" class="empty">Could not load results: ${escapeHtml(error.message)}</td></tr>`;
+    queueBody.innerHTML = '<tr><td colspan="7" class="empty">Could not load queue.</td></tr>';
+    setPolling(false);
+  }
+}
+
+queueBody.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const teamId = button.dataset.team;
+  const action = button.dataset.action;
+  button.disabled = true;
+  try {
+    if (action === "remove") {
+      if (!window.confirm(`Remove ${teamId} and its uploaded files?`)) return;
+      await api.delete(`/api/submissions/${encodeURIComponent(teamId)}`);
+      toast.success("Submission removed", { description: teamId });
+    } else {
+      await api.post(`/api/submissions/${encodeURIComponent(teamId)}/${action}`);
+      toast.info(action === "check" ? "Validation started" : "Evaluation started", {
+        description: teamId,
+      });
+    }
+    await load();
+  } catch (error) {
+    console.error(error);
+    toast.error("Action failed", { description: error.message || String(error) });
+  } finally {
+    button.disabled = false;
+  }
+});
+
+search.addEventListener("input", renderScored);
+techniqueFilter.addEventListener("valuechange", (event) => {
+  selectedTechnique = event.detail?.value || techniqueFilter.value || "__all__";
+  renderScored();
+});
+document.getElementById("refresh").addEventListener("click", load);
+load();
