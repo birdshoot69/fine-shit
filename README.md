@@ -90,14 +90,17 @@ The input to the model is always a chat-completion request. MMLU and Suite C use
 plus the manifest `system_prompt` when set; LiveBench adds its own fixed system prompt. The output
 is plain generated text; token counts and finish reason come back in the API response.
 
-## Suites: inputs, expected outputs, grading
+## Task types and suites
 
-| Suite | Task type | Input | Expected output | Graded by |
-| --- | --- | --- | --- | --- |
-| A1: LiveBench instruction following | `constrained_generation` | Instruction plus source text | Constrained free-form text | LiveBench constraint checkers; per-item scores average to a category score in `[0, 1]` |
-| A2: LiveBench data analysis | `structured_generation` | Table or data prompt | JSON, table or join mapping | LiveBench task-specific checkers (`cta`, `tablereformat`, `tablejoin`) |
-| B: MMLU | `multiple_choice` | Locked multiple-choice prompt (below) | Text ending in exactly `Answer: X`, `X` in A–D | Format parser plus exact match against the correct letter |
-| C: Private holdout (optional) | custom | Organizer prompt | Text satisfying the stated format | `multiple_choice`, `exact_match`, `json_keys` or `regex_and_forbidden` |
+| Data `task_type` | Suite | What the model must produce | How it is graded |
+| --- | --- | --- | --- |
+| `constrained_generation` | A1: LiveBench `instruction_following` | Free-form text satisfying constraints | LiveBench constraint checkers |
+| `structured_generation` | A2: LiveBench `data_analysis` | JSON, table, join mapping | Task-specific checkers (`cta`, `tablereformat`, `tablejoin`) |
+| `multiple_choice` | B: MMLU | `Answer: X` | Format parser + exact letter match |
+
+Inputs: A1 receives an instruction plus source text; A2 receives a table or data prompt; B receives
+the fixed multiple-choice prompt below. Suite C is optional and custom: organizer prompts graded by
+`multiple_choice`, `exact_match`, `json_keys` or `regex_and_forbidden`.
 
 The MMLU prompt is fixed:
 
