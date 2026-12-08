@@ -437,6 +437,16 @@ def safe_team_id(value: str) -> str:
     return value
 
 
+def generate_team_id(display_name: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "_", display_name.strip().lower()).strip("_") or "team"
+    candidate = base
+    suffix = 2
+    while read_submission(candidate) is not None or (SUBMISSIONS_DIR / candidate).exists():
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    return candidate
+
+
 def safe_relative_dir(value: str) -> Path:
     value = (value or "").strip()
     path = Path(value)
@@ -531,13 +541,10 @@ def yaml_manifest(fields: dict[str, str]) -> dict:
 
 def create_submission(handler: BaseHTTPRequestHandler) -> dict:
     fields, uploads = parse_multipart(handler)
-    team_id = safe_team_id(fields.get("team_id", ""))
     manifest = yaml_manifest(fields)
     submission_type = manifest["submission_type"]
+    team_id = generate_team_id(manifest["display_name"])
     team_dir = SUBMISSIONS_DIR / team_id
-
-    if read_submission(team_id) is not None or team_dir.exists():
-        raise ApiError(409, f"submission directory or record for {team_id} already exists")
 
     is_local = submission_type == "local_weights" or (
         submission_type == "lora_adapter" and not manifest["revision"]

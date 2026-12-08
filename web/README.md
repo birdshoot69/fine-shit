@@ -13,8 +13,8 @@ make web
 
 ## What the backend does
 
-- `POST /api/submissions` accepts a multipart form. It writes
-  `submissions/<team>/submission.yaml`, saves uploaded weights under
+- `POST /api/submissions` accepts a multipart form. It derives the internal team id from the
+  display name, writes `submissions/<team>/submission.yaml`, saves uploaded weights under
   `submissions/<team>/<model_source>/`, records the submission in
   `web/data/hackathon.sqlite`, and launches `hackathon-eval validate` in a background thread.
 - `POST /api/submissions/<team>/check` re-runs validation.
@@ -44,15 +44,17 @@ Without `HACKATHON_EVAL`, the backend uses `.venv/bin/hackathon-eval` if it exis
 ## Files
 
 - `index.html` — rules, scoring, and run order.
-- `submit.html` — manifest form, generated `submission.yaml`, and weights upload.
+- `submit.html` — team name, Hugging Face link or weight upload, and a complete/LoRA toggle.
 - `leaderboard.html` — scored table and the validation/evaluation queue.
 - `assets/` — styles, API helper, page scripts.
 - `server.py` — HTTP server, SQLite store, and harness job runner.
 
-The UI uses ui-sdk for fields, inputs, textareas, selects, file input, buttons, and toasts.
+The UI uses ui-sdk for fields, inputs, textareas, segmented controls, file input, buttons, and toasts.
 
 ## Notes
 
+- The UI never asks for a submission directory. The backend creates one from the display name,
+  for example `Team Alpha` becomes `team_alpha`, with a numeric suffix if it already exists.
 - Uploaded files are real files under `submissions/<team>/`; `DELETE` removes that directory.
 - The backend never runs participant code. It invokes the harness CLI, whose validator rejects
   remote code and enforces the parameter limit.

@@ -229,5 +229,4 @@ techniqueFilter.addEventListener("valuechange", (event) => {
   selectedTechnique = event.detail?.value || techniqueFilter.value || "__all__";
   renderScored();
 });
-document.getElementById("refresh").addEventListener("click", load);
 load();

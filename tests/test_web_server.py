@@ -120,6 +120,12 @@ def test_yaml_manifest_local_and_hub_rules(server):
         )
 
 
+def test_generate_team_id_uses_display_name(server):
+    assert server.generate_team_id("Team Alpha!") == "team_alpha"
+    (server.SUBMISSIONS_DIR / "team_alpha").mkdir(parents=True)
+    assert server.generate_team_id("Team Alpha!") == "team_alpha_2"
+
+
 def test_safe_names_reject_traversal(server):
     assert server.safe_team_id("team_alpha") == "team_alpha"
     for value in ("../team", "Team", "team-alpha", ""):

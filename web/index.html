@@ -48,29 +48,15 @@
       <h2>What you submit</h2>
     </div>
   </div>
-  <div class="grid two">
-    <article class="card">
-      <h3>Model</h3>
-      <dl class="spec-list">
-        <div><dt>Base model</dt><dd>Qwen/Qwen3-0.6B</dd></div>
-        <div><dt>Parameter limit</dt><dd>Strictly under 1,000,000,000, including a LoRA adapter</dd></div>
-        <div><dt>Format</dt><dd>Hugging Face safetensors: merged Hub repo, local checkpoint, or LoRA adapter</dd></div>
-        <div><dt>Rejected</dt><dd>GGUF, ONNX, quantized exports, remote code, and unpinned Hub revisions</dd></div>
-      </dl>
-    </article>
-    <article class="card">
-      <h3>Manifest</h3>
-      <p class="muted small">One <span class="mono">submission.yaml</span> in <span class="mono">submissions/&lt;team&gt;/</span>. The directory name is the team identifier.</p>
-      <div class="formula">display_name:
-technique:
-submission_type:
-model_source:
-revision:
-system_prompt:
-notes:</div>
-      <p class="muted small" style="margin-top:10px">Hub revisions must be a commit SHA. The system prompt is optional and capped at 512 characters.</p>
-    </article>
-  </div>
+  <article class="card">
+    <h3>Model</h3>
+    <dl class="spec-list">
+      <div><dt>Base model</dt><dd>Qwen/Qwen3-0.6B</dd></div>
+      <div><dt>Parameter limit</dt><dd>Strictly under 1,000,000,000, including a LoRA adapter</dd></div>
+      <div><dt>Format</dt><dd>Hugging Face safetensors: merged Hub repo, local checkpoint, or LoRA adapter</dd></div>
+      <div><dt>Rejected</dt><dd>GGUF, ONNX, quantized exports, remote code, and unpinned Hub revisions</dd></div>
+    </dl>
+  </article>
 </section>
 
 <section class="section">

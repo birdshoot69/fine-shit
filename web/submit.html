@@ -27,18 +27,14 @@
   </header>
   <main class="shell" id="main">
 
-<div class="callout" style="margin-bottom:18px">
-  <strong>Submission.</strong> This page writes <span class="mono">submissions/&lt;team&gt;/submission.yaml</span>
-  and uploaded weights into the repository, then launches <span class="mono">hackathon-eval validate</span>.
-  Evaluation is a separate organizer action.
-</div>
+
 
 <section class="hero" style="padding-bottom:24px">
   <p class="eyebrow">Submission</p>
   <h1 style="font-size:clamp(2rem,4vw,3.1rem)">Submit a model.</h1>
   <p class="lead">
-    Fill in the seven manifest fields and upload the model files. The backend writes the submission
-    directory, runs the real harness validation, and reports the result here and on the leaderboard.
+    Name the run and point at a pinned Hugging Face model or upload the weights. The backend
+    creates the run directory, writes the manifest, and runs the real harness validation.
   </p>
 </section>
 
@@ -47,7 +43,7 @@
     <div class="form-section">
       <div class="form-section-head">
         <h2>Team</h2>
-        <p>These are the fields from <span class="mono">submission.yaml</span>. The submission directory name is the team identifier.</p>
+        <p>The server creates the internal run directory from the display name.</p>
       </div>
       <div class="form-grid">
         <ui-field>
@@ -60,77 +56,74 @@
           <ui-input><input id="technique" name="technique" required placeholder="sft, dpo, grpo, distill" autocomplete="off" /></ui-input>
           <ui-field-description>Free-form tag for transparency. Nothing validates it.</ui-field-description>
         </ui-field>
-        <ui-field class="span-2">
-          <ui-field-label>Submission directory</ui-field-label>
-          <ui-input><input id="team-id" name="team_id" required pattern="[a-z0-9_]+" placeholder="team_alpha" autocomplete="off" /></ui-input>
-          <ui-field-description>Lowercase letters, digits, and underscores. Used as the team identifier on this site and in results; it is the directory name, not a submission.yaml field.</ui-field-description>
-        </ui-field>
       </div>
     </div>
 
     <div class="form-section">
       <div class="form-section-head">
-        <h2>Model source</h2>
-        <p>Point at a pinned Hub repo or a path inside your submission directory.</p>
+        <h2>Model</h2>
+        <p>Use a pinned Hugging Face link or upload the weight files.</p>
       </div>
       <div class="form-grid">
-        <ui-field>
-          <ui-field-label>Submission type</ui-field-label>
-          <ui-select id="submission-type" name="submission_type" default-value="merged_hf">
-            <ui-select-trigger>
-              <button type="button"><ui-select-value></ui-select-value><span aria-hidden="true">▾</span></button>
-            </ui-select-trigger>
-            <ui-select-content>
-              <ui-select-item value="merged_hf">Merged model on Hugging Face Hub</ui-select-item>
-              <ui-select-item value="local_weights">Local merged checkpoint</ui-select-item>
-              <ui-select-item value="lora_adapter">LoRA adapter on the base model</ui-select-item>
-            </ui-select-content>
-          </ui-select>
-        </ui-field>
-        <ui-field>
+        <ui-field class="span-2">
           <ui-field-label>Model source</ui-field-label>
-          <ui-input><input id="model-source" name="model_source" required placeholder="alice/qwen3-0.6b-sft" autocomplete="off" /></ui-input>
-          <ui-field-description>Hub repo ID, or a relative path such as <span class="mono">weights</span>.</ui-field-description>
+          <ui-segmented-control id="source-kind" name="source_kind" default-value="hf">
+            <ui-segmented-control-indicator></ui-segmented-control-indicator>
+            <ui-segmented-control-item value="hf">Hugging Face link</ui-segmented-control-item>
+            <ui-segmented-control-item value="upload">Upload weights</ui-segmented-control-item>
+          </ui-segmented-control>
+          <ui-field-description>Hub models use a pinned link. Local files use the uploader.</ui-field-description>
         </ui-field>
+        <ui-field class="span-2">
+          <ui-field-label>Weights</ui-field-label>
+          <ui-segmented-control id="weight-kind" name="weight_kind" default-value="complete">
+            <ui-segmented-control-indicator></ui-segmented-control-indicator>
+            <ui-segmented-control-item value="complete">Complete weights</ui-segmented-control-item>
+            <ui-segmented-control-item value="lora">LoRA weights</ui-segmented-control-item>
+          </ui-segmented-control>
+          <ui-field-description>Complete weights are a merged model. LoRA weights are an adapter on Qwen/Qwen3-0.6B.</ui-field-description>
+        </ui-field>
+      </div>
+
+      <div id="hf-fields" style="margin-top:16px">
         <ui-field>
-          <ui-field-label>Pinned revision</ui-field-label>
-          <ui-input><input id="revision" name="revision" placeholder="a1b2c3d4e5f6" autocomplete="off" /></ui-input>
-          <ui-field-description id="revision-help">Required for a Hub repo: 7–40 lowercase hex characters, never <span class="mono">main</span>.</ui-field-description>
+          <ui-field-label>Hugging Face link</ui-field-label>
+          <ui-input><input id="hf-link" name="hf_link" placeholder="https://huggingface.co/owner/model/tree/&lt;commit&gt; or owner/model@&lt;commit&gt;" autocomplete="off" /></ui-input>
+          <ui-field-description>Paste a link pinned to a commit SHA. A plain <span class="mono">owner/model</span> link is rejected.</ui-field-description>
         </ui-field>
+      </div>
+
+      <div id="upload-fields" style="margin-top:16px" hidden>
+        <ui-field>
+          <ui-field-label>Model files</ui-field-label>
+          <ui-file-input id="weights" name="weights" multiple accept=".safetensors,.json" max-files="64">
+            <ui-file-input-dropzone>
+              <div style="font-size:1.5rem;line-height:1" aria-hidden="true">↑</div>
+              <p><strong>Drop model files here</strong></p>
+              <p class="small muted">or choose files from your computer</p>
+              <ui-file-input-trigger><button type="button">Browse files</button></ui-file-input-trigger>
+            </ui-file-input-dropzone>
+            <ui-file-input-list aria-label="Selected model files">
+              <template>
+                <ui-file-input-item>
+                  <span data-file="name"></span>
+                  <span data-file="size" data-slot="hint"></span>
+                  <ui-file-input-item-remove><button type="button" aria-label="Remove file">×</button></ui-file-input-item-remove>
+                </ui-file-input-item>
+              </template>
+            </ui-file-input-list>
+          </ui-file-input>
+          <ui-field-description id="weights-help">Complete weights need <span class="mono">config.json</span> and <span class="mono">*.safetensors</span>. LoRA needs <span class="mono">adapter_config.json</span> and <span class="mono">adapter_model*.safetensors</span>.</ui-field-description>
+        </ui-field>
+      </div>
+
+      <div style="margin-top:16px">
         <ui-field>
           <ui-field-label>System prompt <span class="muted">(optional)</span></ui-field-label>
           <ui-textarea><textarea id="system-prompt" name="system_prompt" maxlength="512" rows="3" placeholder="Max 512 characters. Used for MMLU and the holdout, not LiveBench."></textarea></ui-textarea>
           <ui-field-description><span id="prompt-count">0</span> / 512 characters.</ui-field-description>
         </ui-field>
       </div>
-    </div>
-
-    <div class="form-section">
-      <div class="form-section-head">
-        <h2>Weights</h2>
-        <p>Uploaded files are saved under <span class="mono">submissions/&lt;team&gt;/&lt;model_source&gt;/</span> and validated by the harness.</p>
-      </div>
-      <ui-field>
-        <ui-field-label>Model files</ui-field-label>
-        <ui-file-input id="weights" name="weights" multiple accept=".safetensors,.json" max-files="64">
-          <ui-file-input-dropzone>
-            <div style="font-size:1.5rem;line-height:1" aria-hidden="true">↑</div>
-            <p><strong>Drop safetensors and config.json here</strong></p>
-            <p class="small muted">or choose files from your computer</p>
-            <ui-file-input-trigger><button type="button">Browse files</button></ui-file-input-trigger>
-          </ui-file-input-dropzone>
-          <ui-file-input-list aria-label="Selected model files">
-            <template>
-              <ui-file-input-item>
-                <span data-file="name"></span>
-                <span data-file="size" data-slot="hint"></span>
-                <ui-file-input-item-remove><button type="button" aria-label="Remove file">×</button></ui-file-input-item-remove>
-              </ui-file-input-item>
-            </template>
-          </ui-file-input-list>
-        </ui-file-input>
-        <ui-field-description id="weights-help">Local weights need <span class="mono">config.json</span> and <span class="mono">*.safetensors</span>. A local LoRA needs <span class="mono">adapter_config.json</span> and <span class="mono">adapter_model*.safetensors</span>. Hub submissions need no files here.</ui-field-description>
-      </ui-field>
     </div>
 
     <div class="form-section">
@@ -147,7 +140,7 @@
     <div class="actions" style="margin-top:24px">
       <ui-button pending-announcement="Submitting"><button class="primary" type="submit">Submit for validation</button></ui-button>
       <ui-button><button type="reset" class="ghost">Clear form</button></ui-button>
-      <span class="small muted" id="form-hint">Saved locally to SQLite.</span>
+      <span class="small muted">Writes to the repository and runs validation.</span>
     </div>
     <div class="form-status" id="form-status" role="status" aria-live="polite"></div>
   </form>
@@ -157,24 +150,15 @@
       <h3>Before you submit</h3>
       <ul class="checklist">
         <li>Total parameters are strictly under 1B.</li>
-        <li>Hub revisions are commit SHAs, not <span class="mono">main</span>.</li>
+        <li>Hub links must include a commit SHA.</li>
         <li>No <span class="mono">auto_map</span> or remote code.</li>
         <li>System prompt is at most 512 characters.</li>
-        <li>Merged safetensors or a compatible LoRA adapter — no GGUF, ONNX, or quantized files.</li>
+        <li>Complete weights or a LoRA adapter — no GGUF, ONNX, or quantized files.</li>
       </ul>
       <div class="callout" style="margin-top:14px">
-        A submitted team appears in the validation queue. Check and evaluation run through the harness.
+        A submitted model appears in the validation queue. Check and evaluation run through the harness.
       </div>
-      <div class="mini-stat" id="pending-count">0 pending</div>
-    </section>
-    <section class="card">
-      <h3>submission.yaml</h3>
-      <p class="muted small">Generated from the fields on the left.</p>
-      <pre class="yaml-preview" id="manifest-preview" aria-live="polite">display_name: null</pre>
-      <div class="actions" style="margin-top:10px">
-        <ui-button><button type="button" id="copy-manifest">Copy YAML</button></ui-button>
-        <ui-button><button type="button" id="download-manifest">Download</button></ui-button>
-      </div>
+      <div class="mini-stat" id="pending-count">0 pending · 0 scored</div>
     </section>
   </aside>
 </div>

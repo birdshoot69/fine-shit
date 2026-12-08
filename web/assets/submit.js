@@ -5,9 +5,11 @@ import { escapeHtml, formatBytes } from "./ui.js";
 const form = document.getElementById("submission-form");
 const status = document.getElementById("form-status");
 const weightsInput = document.getElementById("weights");
-const typeSelect = document.getElementById("submission-type");
-const revisionInput = document.getElementById("revision");
-const revisionHelp = document.getElementById("revision-help");
+const sourceControl = document.getElementById("source-kind");
+const weightControl = document.getElementById("weight-kind");
+const hfFields = document.getElementById("hf-fields");
+const uploadFields = document.getElementById("upload-fields");
+const hfLink = document.getElementById("hf-link");
 const promptInput = document.getElementById("system-prompt");
 const promptCount = document.getElementById("prompt-count");
 const pendingCount = document.getElementById("pending-count");
@@ -31,10 +33,12 @@ function clean(value) {
   return String(value ?? "").trim();
 }
 
-function isHubSource(type, source, revision = "") {
-  if (type === "merged_hf") return true;
-  if (type !== "lora_adapter") return false;
-  return Boolean(revision.trim());
+function sourceKind() {
+  return sourceControl.value || "hf";
+}
+
+function weightKind() {
+  return weightControl.value || "complete";
 }
 
 function fileList() {
@@ -50,69 +54,94 @@ function renderFileSummary() {
   if (!help) return;
   if (files.length === 0) {
     help.innerHTML =
-      'Local weights need <span class="mono">config.json</span> and <span class="mono">*.safetensors</span>. A local LoRA needs <span class="mono">adapter_config.json</span> and <span class="mono">adapter_model*.safetensors</span>. Hub submissions need no files here.';
+      weightKind() === "lora"
+        ? 'LoRA needs <span class="mono">adapter_config.json</span> and <span class="mono">adapter_model*.safetensors</span>.'
+        : 'Complete weights need <span class="mono">config.json</span> and <span class="mono">*.safetensors</span>.';
   } else {
     help.innerHTML = `${files.length} file${files.length === 1 ? "" : "s"} selected · ${formatBytes(total)} to upload.`;
   }
 }
 
-function currentType() {
-  return typeSelect.value || "merged_hf";
+function updateVisibility() {
+  const source = sourceKind();
+  hfFields.hidden = source !== "hf";
+  uploadFields.hidden = source !== "upload";
+  renderFileSummary();
 }
 
-function updateTypeHelp() {
-  const type = currentType();
-  if (type === "merged_hf") {
-    revisionInput.placeholder = "a1b2c3d4e5f6";
-    revisionHelp.innerHTML =
-      'Required for a Hub repo: 7–40 lowercase hex characters, never <span class="mono">main</span>.';
-  } else if (type === "lora_adapter") {
-    revisionInput.placeholder = "a1b2c3d4e5f6 (Hub) or blank (local)";
-    revisionHelp.innerHTML =
-      'Required when the adapter is a Hub repo. Leave blank for a local path inside <span class="mono">submissions/&lt;team&gt;/</span>.';
-  } else {
-    revisionInput.placeholder = "";
-    revisionHelp.innerHTML =
-      'Local checkpoints use <span class="mono">null</span>. Files upload under your model source path.';
+function parseHfLink(raw) {
+  const value = clean(raw);
+  if (!value) throw new Error("Paste a Hugging Face link.");
+
+  let match = value.match(
+    /^https?:\/\/huggingface\.co\/([^/\s]+)\/([^/\s]+)(?:\/tree\/([0-9a-fA-F]{7,40}))?\/?$/,
+  );
+  if (match) {
+    if (!match[3]) {
+      throw new Error("The Hugging Face link must include a commit SHA, for example /tree/<commit>.");
+    }
+    return { repo: `${match[1]}/${match[2]}`, revision: match[3].toLowerCase() };
   }
+
+  match = value.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)@([0-9a-fA-F]{7,40})$/);
+  if (match) {
+    return { repo: `${match[1]}/${match[2]}`, revision: match[3].toLowerCase() };
+  }
+
+  throw new Error("Use a pinned Hugging Face link or owner/model@commit.");
+}
+
+function getValues() {
+  const source = sourceKind();
+  const weights = weightKind();
+  const parsed = source === "hf" ? parseHfLink(hfLink.value) : null;
+  return {
+    displayName: clean(document.getElementById("display-name").value),
+    technique: clean(document.getElementById("technique").value),
+    source,
+    weights,
+    hfLink: clean(hfLink.value),
+    submissionType:
+      source === "hf"
+        ? weights === "lora"
+          ? "lora_adapter"
+          : "merged_hf"
+        : weights === "lora"
+          ? "lora_adapter"
+          : "local_weights",
+    modelSource: source === "hf" ? parsed?.repo || "" : weights === "lora" ? "adapter" : "weights",
+    revision: source === "hf" ? parsed?.revision || "" : "",
+    systemPrompt: clean(promptInput.value),
+    notes: clean(document.getElementById("notes").value),
+  };
 }
 
 function validate(values, files) {
   const errors = [];
-  if (!/^[a-z0-9_]+$/.test(values.teamId)) {
-    errors.push("Submission directory must use lowercase letters, digits, and underscores only.");
-  }
   if (!values.displayName) errors.push("Display name is required.");
   if (!values.technique) errors.push("Technique is required.");
-  if (!values.modelSource) errors.push("Model source is required.");
 
-  const names = files.map((file) => file.name.toLowerCase());
-  const localSource = !isHubSource(values.submissionType, values.modelSource, values.revision);
-
-  if (values.submissionType === "local_weights") {
-    if (values.revision) errors.push("Local weights use revision: null. Clear the revision field.");
-    if (!names.includes("config.json")) errors.push("Local weights need a config.json file.");
-    if (!names.some((name) => name.endsWith(".safetensors"))) {
-      errors.push("Local weights need at least one *.safetensors file.");
+  if (values.source === "hf") {
+    try {
+      parseHfLink(values.hfLink);
+    } catch (error) {
+      errors.push(error.message);
     }
-  }
-
-  if (values.submissionType === "lora_adapter" && localSource) {
-    if (values.revision) errors.push("A local LoRA adapter uses revision: null. Clear the revision field.");
-    if (!names.includes("adapter_config.json")) {
-      errors.push("A local LoRA adapter needs adapter_config.json.");
+  } else {
+    const names = files.map((file) => file.name.toLowerCase());
+    if (values.weights === "lora") {
+      if (!names.includes("adapter_config.json")) {
+        errors.push("LoRA uploads need adapter_config.json.");
+      }
+      if (!names.some((name) => /^adapter_model.*\.safetensors$/.test(name))) {
+        errors.push("LoRA uploads need adapter_model*.safetensors.");
+      }
+    } else {
+      if (!names.includes("config.json")) errors.push("Complete weights need config.json.");
+      if (!names.some((name) => name.endsWith(".safetensors"))) {
+        errors.push("Complete weights need at least one *.safetensors file.");
+      }
     }
-    if (!names.some((name) => /^adapter_model.*\.safetensors$/.test(name))) {
-      errors.push("A local LoRA adapter needs adapter_model*.safetensors.");
-    }
-  }
-
-  if (isHubSource(values.submissionType, values.modelSource, values.revision)) {
-    if (!/^[0-9a-f]{7,40}$/.test(values.revision)) {
-      errors.push("A Hub model needs a pinned revision: 7–40 lowercase hex characters.");
-    }
-  } else if (values.revision && !/^[0-9a-f]{7,40}$/.test(values.revision)) {
-    errors.push("Revision must be 7–40 lowercase hex characters, or blank for a local path.");
   }
 
   for (const file of files) {
@@ -124,41 +153,6 @@ function validate(values, files) {
 
   if (values.systemPrompt.length > 512) errors.push("System prompt must be 512 characters or fewer.");
   return errors;
-}
-
-function getValues() {
-  return {
-    teamId: clean(document.getElementById("team-id").value),
-    displayName: clean(document.getElementById("display-name").value),
-    technique: clean(document.getElementById("technique").value),
-    submissionType: currentType(),
-    modelSource: clean(document.getElementById("model-source").value),
-    revision: clean(revisionInput.value).toLowerCase(),
-    systemPrompt: clean(promptInput.value),
-    notes: clean(document.getElementById("notes").value),
-  };
-}
-
-function yamlValue(value) {
-  return value ? JSON.stringify(value) : "null";
-}
-
-function buildManifestYaml() {
-  const values = getValues();
-  return [
-    `display_name: ${yamlValue(values.displayName)}`,
-    `technique: ${yamlValue(values.technique)}`,
-    `submission_type: ${yamlValue(values.submissionType)}`,
-    `model_source: ${yamlValue(values.modelSource)}`,
-    `revision: ${yamlValue(values.revision)}`,
-    `system_prompt: ${yamlValue(values.systemPrompt)}`,
-    `notes: ${yamlValue(values.notes)}`,
-  ].join("\n") + "\n";
-}
-
-function updateManifestPreview() {
-  const preview = document.getElementById("manifest-preview");
-  if (preview) preview.textContent = buildManifestYaml();
 }
 
 async function refreshCounts() {
@@ -215,8 +209,8 @@ function startPolling(teamId) {
   pollTimer = window.setInterval(poll, 2500);
 }
 
-weightsInput.addEventListener("valuechange", (event) => {
-  selectedFiles = event.detail?.value ?? weightsInput.value ?? [];
+weightsInput.addEventListener("valuechange", () => {
+  selectedFiles = weightsInput.value ?? [];
   renderFileSummary();
 });
 
@@ -237,17 +231,11 @@ weightsInput.addEventListener("reject", (event) => {
   setStatus("error", `Some files were rejected. ${escapeHtml(messages.join("; "))}`);
 });
 
-typeSelect.addEventListener("valuechange", () =>
-  window.setTimeout(() => {
-    updateTypeHelp();
-    updateManifestPreview();
-  }, 0),
-);
+sourceControl.addEventListener("valuechange", () => window.setTimeout(updateVisibility, 0));
+weightControl.addEventListener("valuechange", () => window.setTimeout(updateVisibility, 0));
 promptInput.addEventListener("input", () => {
   promptCount.textContent = String(promptInput.value.length);
 });
-
-form.addEventListener("input", updateManifestPreview);
 
 form.querySelector('button[type="reset"]')?.addEventListener("click", () => {
   stopPolling();
@@ -259,39 +247,24 @@ form.addEventListener("reset", () => {
   selectedFiles = [];
   window.setTimeout(() => {
     weightsInput.value = [];
-    renderFileSummary();
     promptCount.textContent = "0";
-    updateTypeHelp();
-    updateManifestPreview();
+    updateVisibility();
   }, 0);
-});
-
-document.getElementById("copy-manifest").addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText(buildManifestYaml());
-    toast.success("submission.yaml copied");
-  } catch {
-    toast.error("Could not copy", { description: "Select the preview text and copy it manually." });
-  }
-});
-
-document.getElementById("download-manifest").addEventListener("click", () => {
-  const blob = new Blob([buildManifestYaml()], { type: "text/yaml" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "submission.yaml";
-  link.click();
-  URL.revokeObjectURL(url);
-  toast.success("submission.yaml downloaded");
 });
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   setStatus("info", "Uploading the submission and starting validation…");
 
-  const values = getValues();
-  const files = fileList();
+  let values;
+  try {
+    values = getValues();
+  } catch (error) {
+    setStatus("error", escapeHtml(error.message || String(error)));
+    toast.error("Check the Hugging Face link", { description: error.message || String(error) });
+    return;
+  }
+  const files = values.source === "upload" ? fileList() : [];
   const errors = validate(values, files);
   if (errors.length > 0) {
     setStatus(
@@ -307,7 +280,6 @@ form.addEventListener("submit", async (event) => {
   }
 
   const payload = new FormData();
-  payload.append("team_id", values.teamId);
   payload.append("display_name", values.displayName);
   payload.append("technique", values.technique);
   payload.append("submission_type", values.submissionType);
@@ -333,7 +305,5 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
-updateTypeHelp();
-renderFileSummary();
-updateManifestPreview();
+updateVisibility();
 refreshCounts();
