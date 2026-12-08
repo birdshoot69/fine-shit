@@ -8,9 +8,7 @@
 # and it exits non-zero with MODEL_PATH_NOT_FOUND — the readable failure the participant workflow
 # promises, with a FAILED_VALIDATION record written beside it. Drop a merged checkpoint into
 # weights/ (config.json plus *.safetensors) and the same command passes.
-team_id: "team_example"
 display_name: "Team Example"
-members: ["alice", "bob"]
 technique: "grpo-lora"
 submission_type: "local_weights"
 model_source: "weights"                  # relative to this directory; the weights are not committed

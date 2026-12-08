@@ -593,14 +593,14 @@ def validate(
     remote = remote or HuggingFaceRemote()
     path = Path(manifest_path)
     manifest_bytes = path.read_bytes() if path.is_file() else b""
-    fallback_team_id = path.parent.name or path.stem or "unknown"
+    team_id = path.parent.name or path.stem or "unknown"
 
     try:
         manifest = load_submission(path)
     except (ConfigError, ValidationError) as exc:
         detail = format_validation_error(exc) if isinstance(exc, ValidationError) else str(exc)
         return ValidationResult(
-            team_id=fallback_team_id,
+            team_id=team_id,
             manifest_path=path,
             passed=False,
             checks=[CheckOutcome.failed(CHECK_SCHEMA, Reason.SCHEMA_INVALID.value, detail)],
@@ -616,7 +616,7 @@ def validate(
         reason, detail = failure
         checks.append(CheckOutcome.failed(CHECK_SCHEMA, reason.value, detail))
         return ValidationResult(
-            team_id=manifest.team_id,
+            team_id=team_id,
             manifest_path=path,
             passed=False,
             checks=checks,
@@ -668,7 +668,7 @@ def validate(
     else:
         model_ref = source.ref
     return ValidationResult(
-        team_id=manifest.team_id,
+        team_id=team_id,
         manifest_path=path,
         passed=passed,
         checks=checks,

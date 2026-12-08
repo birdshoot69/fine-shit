@@ -317,10 +317,10 @@ def test_system_prompt_cap(tmp_path, length, should_pass):
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"team_id": "Team-Alpha"},
-        {"team_id": "team alpha"},
         {"submission_type": "quantized"},
         {"technique": ""},
+        {"team_id": "team_alpha"},
+        {"members": ["alice", "bob"]},
         {"unexpected_key": 1},
     ],
 )

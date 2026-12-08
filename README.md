@@ -23,9 +23,9 @@ Two things: the model weights and one manifest file.
 
 1. **Model weights**, delivered in one of these ways:
    - a merged Hugging Face repo, pinned to a commit SHA;
-   - a local safetensors directory under `submissions/<team_id>/`;
+   - a local safetensors directory under `submissions/<team>/`;
    - a LoRA adapter against `Qwen/Qwen3-0.6B`.
-2. **`submissions/<team_id>/submission.yaml`**, copied from `submissions/_template/`:
+2. **`submissions/<team>/submission.yaml`**, copied from `submissions/_template/`:
 
 | Field | Meaning |
 | --- | --- |
@@ -121,6 +121,6 @@ Also recorded per run: `livebench_delta` (`B − base_livebench_avg`), `p95_late
 
 ## Output
 
-`results/` contains `baseline.json`, `runs/<team_id>/result.json`, the raw traces
+`results/` contains `baseline.json`, `runs/<team>/result.json`, the raw traces
 (`sanity_traces.jsonl`, `holdout_traces.jsonl`), and the published `LEADERBOARD.md`,
 `leaderboard.csv` and `summary.json`.

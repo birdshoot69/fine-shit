@@ -116,17 +116,16 @@ scoring:
   retention_catastrophic_floor: 0.50     # Flag warning if retention drops below 50% of base model
 ```
 
-### 3.2 Participant Submission Manifest (`submissions/<team_id>/submission.yaml`)
+### 3.2 Participant Submission Manifest (`submissions/<team_name>/submission.yaml`)
 
 Participants submit **only** a manifest (plus local weights/adapter or a pinned Hugging Face commit revision).
+The submission directory name identifies the team; the manifest does not declare it.
 
 ```yaml
-team_id: "team_alpha"                    # Lowercase alphanumeric + underscores only
 display_name: "Team Alpha"
-members: ["alice", "bob"]
 technique: "grpo-lora"                   # Free-form tag for leaderboard transparency (sft, dpo, grpo, distill)
 submission_type: "lora_adapter"          # Enum: "merged_hf" | "local_weights" | "lora_adapter"
-model_source: "alice/qwen3-0.6b-grpo"    # HF repo ID or relative path under submissions/<team_id>/
+model_source: "alice/qwen3-0.6b-grpo"    # HF repo ID or relative path under the submission directory
 revision: "a1b2c3d4e5f6"                 # Required commit SHA for HF repos (prevents post-deadline edits)
 system_prompt: null                      # Optional <= 512 chars; null uses default empty system prompt
 notes: "Trained 2 epochs SFT + 500 steps GRPO on synthetic constraint data."

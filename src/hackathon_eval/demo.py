@@ -104,11 +104,9 @@ def write_holdout(path: Path) -> Path:
     return path
 
 
-def _manifest_text(team_id: str, display_name: str, technique: str) -> str:
+def _manifest_text(display_name: str, technique: str) -> str:
     return (
-        f'team_id: "{team_id}"\n'
         f'display_name: "{display_name}"\n'
-        'members: ["alice", "bob"]\n'
         f'technique: "{technique}"\n'
         'submission_type: "local_weights"\n'
         'model_source: "weights"\n'
@@ -137,11 +135,11 @@ def materialise_submissions(root: Path) -> dict[str, Path]:
         directory = root / team_id
         _write_model_dir(directory / "weights")
         manifest = directory / "submission.yaml"
-        manifest.write_text(_manifest_text(team_id, display_name, technique), encoding="utf-8")
+        manifest.write_text(_manifest_text(display_name, technique), encoding="utf-8")
         manifests[team_id] = manifest
     broken = root / "team_broken" / "submission.yaml"
     broken.parent.mkdir(parents=True, exist_ok=True)
-    broken.write_text(_manifest_text("team_broken", "Team Broken", "dpo"), encoding="utf-8")
+    broken.write_text(_manifest_text("Team Broken", "dpo"), encoding="utf-8")
     manifests["team_broken"] = broken
     return manifests
 

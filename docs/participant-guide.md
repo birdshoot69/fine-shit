@@ -17,15 +17,13 @@ string that appears on the leaderboard for transparency, and nothing validates i
 ## 2. Choose how to publish the model
 
 There are three submission types. In every case you put one `submission.yaml` in
-`submissions/<team_id>/`, and `team_id` must match the directory name (lowercase letters, digits and
-underscores only).
+`submissions/<your_team_name>/`; that directory name is the team identifier used on the leaderboard
+and in the result paths.
 
 ### `merged_hf` — a merged model on the Hugging Face Hub
 
 ```yaml
-team_id: "team_yourname"
 display_name: "Team Your Name"
-members: ["alice", "bob"]
 technique: "sft"
 submission_type: "merged_hf"
 model_source: "your-hf-user/qwen3-0.6b-sft"
@@ -43,9 +41,7 @@ audit, the Hub's published safetensors metadata; a repository that publishes non
 ### `local_weights` — a checkpoint directory inside your submission
 
 ```yaml
-team_id: "team_yourname"
 display_name: "Team Your Name"
-members: ["alice", "bob"]
 technique: "grpo"
 submission_type: "local_weights"
 model_source: "weights"
@@ -54,7 +50,7 @@ system_prompt: null
 notes: "Merged GRPO checkpoint, half precision."
 ```
 
-`model_source` is a path relative to `submissions/<team_id>/`, and it must stay inside it: `..`, an
+`model_source` is a path relative to the submission directory, and it must stay inside it: `..`, an
 absolute path or a symlink that resolves elsewhere is refused. The directory must contain `config.json`
 and one or more `*.safetensors` files. `submissions/team_example/` is this shape, with the weights
 deliberately absent.
@@ -62,9 +58,7 @@ deliberately absent.
 ### `lora_adapter` — an adapter against the challenge base model
 
 ```yaml
-team_id: "team_yourname"
 display_name: "Team Your Name"
-members: ["alice", "bob"]
 technique: "sft-lora"
 submission_type: "lora_adapter"
 model_source: "your-hf-user/qwen3-0.6b-lora"
@@ -91,9 +85,9 @@ machine-readable reason:
 
 | Check | Reason | What it means |
 | --- | --- | --- |
-| `schema_and_path` | `SCHEMA_INVALID` | A field is missing, has the wrong type, or `team_id` is not lowercase/digits/underscores |
+| `schema_and_path` | `SCHEMA_INVALID` | A field is missing, has the wrong type, or an unknown field is present |
 | | `MODEL_PATH_NOT_FOUND` | A `local_weights` directory does not exist where `model_source` says |
-| | `PATH_TRAVERSAL` / `PATH_ABSOLUTE` / `PATH_OUTSIDE_SUBMISSION_DIR` | `model_source` escapes `submissions/<team_id>/` |
+| | `PATH_TRAVERSAL` / `PATH_ABSOLUTE` / `PATH_OUTSIDE_SUBMISSION_DIR` | `model_source` escapes the submission directory |
 | | `REVISION_NOT_PINNED` | A Hub source has no commit SHA in `revision` |
 | | `CONFIG_MISSING` / `CONFIG_UNREADABLE` | The model directory has no readable `config.json` |
 | | `MISSING_SAFETENSORS` | No `*.safetensors` weights were found |

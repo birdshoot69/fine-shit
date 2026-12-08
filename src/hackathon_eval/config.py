@@ -27,7 +27,6 @@ from pydantic import (
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 
-TEAM_ID_PATTERN = re.compile(r"^[a-z0-9_]+$")
 PINNED_REVISION_PATTERN = re.compile(r"^[0-9a-f]{7,40}$")
 RELEASE_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SUPPORTED_DTYPES = ("bfloat16", "float16", "float32")
@@ -238,9 +237,7 @@ class ChallengeConfig(StrictModel):
 class SubmissionManifest(StrictModel):
     """A participant's manifest (SPEC.md §3.2); the only file they submit beside the weights."""
 
-    team_id: str
     display_name: str
-    members: list[str] = Field(default_factory=list)
     technique: str
     submission_type: SubmissionType
     model_source: str
@@ -248,24 +245,12 @@ class SubmissionManifest(StrictModel):
     system_prompt: str | None = None
     notes: str | None = None
 
-    @field_validator("team_id")
-    @classmethod
-    def _team_id_shape(cls, value: str) -> str:
-        if not TEAM_ID_PATTERN.fullmatch(value):
-            raise ValueError(
-                "team_id must be lowercase alphanumeric with underscores only (e.g. team_alpha)"
-            )
-        return value
-
     @field_validator("display_name", "technique", "model_source")
     @classmethod
     def _not_blank(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("must not be blank")
         return value
-
-    def model_dir_name(self) -> str:
-        return self.team_id
 
 
 def load_challenge(path: Path | str | None = None) -> ChallengeConfig:

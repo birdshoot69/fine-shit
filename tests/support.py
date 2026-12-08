@@ -129,9 +129,7 @@ def write_adapter_dir(
 
 def write_manifest(path: Path, **fields: Any) -> Path:
     payload: dict[str, Any] = {
-        "team_id": "team_alpha",
         "display_name": "Team Alpha",
-        "members": ["alice", "bob"],
         "technique": "grpo-lora",
         "submission_type": "local_weights",
         "model_source": "weights",
