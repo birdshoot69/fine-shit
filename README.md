@@ -189,25 +189,23 @@ single-stream generation speed for this model on this GPU.
 
 ## Training starter
 
-`training/` holds a small boilerplate in both forms:
+`training/` holds a minimal boilerplate in both forms:
 
-- `training/train.py` — CLI and reusable functions.
+- `training/train.py` — load rows, export weights; `train()` is a stub to implement.
 - `training/train.ipynb` — the same flow as notebook cells.
 
-It loads the public train split, makes a personal 90/10 train/validation split, trains
-`Qwen/Qwen3-0.6B`, evaluates on that personal split, and exports either a PEFT LoRA adapter or merged
-full weights. It never reads `data/holdout/`.
+It loads the public train split, and `export()` writes a PEFT adapter plus merged full weights under
+`training/export/`. Implement `train()` to fine-tune `Qwen/Qwen3-0.6B`. It never reads
+`data/holdout/`.
 
 ```bash
 make setup
 make train-setup
 make data
-.venv/bin/python training/train.py --mode lora --export both
+.venv/bin/python training/train.py
 ```
 
-Outputs land under `training/export/` with copyable `submission_lora.yaml` and
-`submission_full.yaml`. See [training/README.md](training/README.md) for the flags, export layout and
-submission steps.
+See [training/README.md](training/README.md) for the export layout.
 
 ## Output
 
