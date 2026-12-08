@@ -55,6 +55,8 @@ class Reason(StrEnum):
     AUTO_MAP_PRESENT = "AUTO_MAP_PRESENT"
     TRUST_REMOTE_CODE_REQUIRED = "TRUST_REMOTE_CODE_REQUIRED"
     REMOTE_FETCH_FAILED = "REMOTE_FETCH_FAILED"
+    QUANTIZED_WEIGHTS = "QUANTIZED_WEIGHTS"
+    MODEL_FAMILY_MISMATCH = "MODEL_FAMILY_MISMATCH"
     MISSING_SAFETENSORS = "MISSING_SAFETENSORS"
     MISSING_ADAPTER_CONFIG = "MISSING_ADAPTER_CONFIG"
     MISSING_ADAPTER_WEIGHTS = "MISSING_ADAPTER_WEIGHTS"
@@ -282,7 +284,19 @@ def _config_object(raw: bytes, origin: str) -> tuple[dict[str, Any] | None, Chec
     return parsed, CheckOutcome.ok(CHECK_UNTRUSTED_CODE)
 
 
-def _scan_config(config: dict[str, Any], origin: str) -> CheckOutcome:
+def _scan_config(
+    config: dict[str, Any],
+    origin: str,
+    challenge: ChallengeConfig,
+    *,
+    check_family: bool,
+) -> CheckOutcome:
+    if config.get("quantization_config"):
+        return CheckOutcome.failed(
+            CHECK_UNTRUSTED_CODE,
+            Reason.QUANTIZED_WEIGHTS.value,
+            f"{origin} declares quantization_config; only full-precision safetensors are accepted",
+        )
     if "auto_map" in config:
         return CheckOutcome.failed(
             CHECK_UNTRUSTED_CODE,
@@ -295,11 +309,33 @@ def _scan_config(config: dict[str, Any], origin: str) -> CheckOutcome:
             Reason.TRUST_REMOTE_CODE_REQUIRED.value,
             f"{origin} sets trust_remote_code=true",
         )
+    if check_family:
+        expected_type = challenge.challenge.base_model_type
+        if expected_type and config.get("model_type") != expected_type:
+            return CheckOutcome.failed(
+                CHECK_UNTRUSTED_CODE,
+                Reason.MODEL_FAMILY_MISMATCH.value,
+                f"{origin} declares model_type={config.get('model_type')!r}; "
+                f"the fixed base model is {expected_type!r}",
+            )
+        architectures = config.get("architectures") or []
+        missing = [
+            name for name in challenge.challenge.base_architectures if name not in architectures
+        ]
+        if missing:
+            return CheckOutcome.failed(
+                CHECK_UNTRUSTED_CODE,
+                Reason.MODEL_FAMILY_MISMATCH.value,
+                f"{origin} architectures={architectures!r}; missing {missing!r}",
+            )
     return CheckOutcome.ok(CHECK_UNTRUSTED_CODE)
 
 
 def _check_untrusted_code(
-    manifest: SubmissionManifest, source: ModelSource, remote: RemoteSource
+    manifest: SubmissionManifest,
+    source: ModelSource,
+    challenge: ChallengeConfig,
+    remote: RemoteSource,
 ) -> tuple[CheckOutcome, Evidence]:
     evidence = Evidence()
     if manifest.submission_type is SubmissionType.lora_adapter:
@@ -317,7 +353,9 @@ def _check_untrusted_code(
         config, outcome = _config_object(raw, str(config_path))
         if config is None:
             return outcome, evidence
-        return _scan_config(config, str(config_path)), evidence
+        return _scan_config(
+            config, str(config_path), challenge, check_family=False
+        ), evidence
 
     if source.kind == "local":
         config_path = source.path / "config.json"  # type: ignore[operator]
@@ -335,7 +373,9 @@ def _check_untrusted_code(
         config, outcome = _config_object(raw, str(config_path))
         if config is None:
             return outcome, evidence
-        return _scan_config(config, str(config_path)), evidence
+        return _scan_config(
+            config, str(config_path), challenge, check_family=True
+        ), evidence
 
     assert source.repo is not None
     try:
@@ -349,7 +389,9 @@ def _check_untrusted_code(
     config, outcome = _config_object(raw, f"{source.repo}@config.json")
     if config is None:
         return outcome, evidence
-    return _scan_config(config, f"{source.repo}@config.json"), evidence
+    return _scan_config(
+        config, f"{source.repo}@config.json", challenge, check_family=True
+    ), evidence
 
 
 def _check_system_prompt(manifest: SubmissionManifest) -> CheckOutcome:
@@ -628,7 +670,9 @@ def validate(
     checks.append(CheckOutcome.ok(CHECK_SCHEMA, source.ref))
 
     evidence = Evidence()
-    untrusted_outcome, untrusted_evidence = _check_untrusted_code(manifest, source, remote)
+    untrusted_outcome, untrusted_evidence = _check_untrusted_code(
+        manifest, source, challenge, remote
+    )
     evidence.merge(untrusted_evidence)
     checks.append(untrusted_outcome)
 

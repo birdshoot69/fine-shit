@@ -22,13 +22,17 @@ fine-tune of `Qwen/Qwen3-0.6B`. The harness never executes participant code.
 | Instruction following | LiveBench `instruction_following` (release `2024-11-25`) | 200 items | 60 |
 | Data analysis | LiveBench `data_analysis` (release `2024-11-25`) | 150 items | 45 |
 | General retention | `cais/mmlu`, subset `all`, split `test`, seed 42 | 100 items | 30 |
-| Private holdout (optional) | 30 MMLU items in JSONL with deterministic verifiers | 30 items | 30 |
+| Private holdout (optional) | Custom organizer JSONL with deterministic verifiers | 20–50 items | 20–50 |
 
 The organizer builds a deterministic 70/30 train/holdout split (`make data`, seed 42). Scoring uses
 the 30% holdout, so the default judged set is 60 instruction-following, 45 data-analysis and 30 MMLU
-items. If the holdout files are absent, the full source is scored instead (200 / 150 / 100). The
-baseline and every submission must run with the same holdout files present. The train partition is
-public and is never scored.
+items. If the holdout files are absent, the full source is scored instead (200 / 150 / 100), so the
+train items are scored in that fallback. The baseline and every submission must run with the same
+holdout files present.
+
+The generated `data/holdout/private_holdout.jsonl` is the MMLU holdout in Suite C format. Enabling
+Suite C on that file double-counts MMLU, because `R` already scores the same items. Leave Suite C
+disabled unless you replace it with a different task set.
 
 ## What a participant submits
 
@@ -82,18 +86,18 @@ Fixed decoding settings for every request:
 | `top_p` | 0.95 |
 | `seed` | 42 |
 
-The input to the model is always a chat-completion request with one user message (and the optional
-system prompt). The output is plain generated text; token counts and finish reason come back in the
-API response.
+The input to the model is always a chat-completion request. MMLU and Suite C use one user message
+plus the manifest `system_prompt` when set; LiveBench adds its own fixed system prompt. The output
+is plain generated text; token counts and finish reason come back in the API response.
 
 ## Suites: inputs, expected outputs, grading
 
-| Suite | Input | Expected output | Graded by |
-| --- | --- | --- | --- |
-| LiveBench instruction following | Instruction plus source text | Constrained free-form text | LiveBench constraint checkers; per-item scores average to a category score in `[0, 1]` |
-| LiveBench data analysis | Table or data prompt | JSON, table or join mapping | LiveBench task-specific checkers (`cta`, `tablereformat`, `tablejoin`) |
-| MMLU retention | Locked multiple-choice prompt (below) | Text ending in exactly `Answer: X`, `X` in A–D | Format parser plus exact match against the correct letter |
-| Private holdout | Organizer prompt | Text satisfying the stated format | `multiple_choice`, `exact_match`, `json_keys` or `regex_and_forbidden` |
+| Suite | Task type | Input | Expected output | Graded by |
+| --- | --- | --- | --- | --- |
+| A1: LiveBench instruction following | `constrained_generation` | Instruction plus source text | Constrained free-form text | LiveBench constraint checkers; per-item scores average to a category score in `[0, 1]` |
+| A2: LiveBench data analysis | `structured_generation` | Table or data prompt | JSON, table or join mapping | LiveBench task-specific checkers (`cta`, `tablereformat`, `tablejoin`) |
+| B: MMLU | `multiple_choice` | Locked multiple-choice prompt (below) | Text ending in exactly `Answer: X`, `X` in A–D | Format parser plus exact match against the correct letter |
+| C: Private holdout (optional) | custom | Organizer prompt | Text satisfying the stated format | `multiple_choice`, `exact_match`, `json_keys` or `regex_and_forbidden` |
 
 The MMLU prompt is fixed:
 
@@ -121,10 +125,28 @@ right.
 
 | Metric | What it measures | Weight |
 | --- | --- | --- |
-| LiveBench average (`B`) | Mean of the two LiveBench category scores | 0.60 |
+| LiveBench average (`B`) | Mean of the two LiveBench category scores; each category counts equally regardless of item count | 0.60 |
 | Format compliance (`F`) | Share of the scored MMLU responses that are format-compliant | 0.15 |
-| General retention (`R`) | Share of the scored MMLU items answered correctly | 0.15 |
+| General retention (`R`) | Share of the scored MMLU items answered correctly (held-out MMLU accuracy) | 0.15 |
 | Inference efficiency (`E`) | Median tokens/sec relative to the base model, capped at 1.25x | 0.10 |
+
+With Suite C disabled, how the weights add up across the three task types:
+
+| Task | Effective weight | Components |
+| --- | --- | --- |
+| LiveBench instruction following | 0.30 | half of `B` |
+| LiveBench data analysis | 0.30 | half of `B` |
+| MMLU | 0.30 | 0.15 accuracy (`R`) + 0.15 format (`F`) |
+| Inference efficiency | 0.10 | `E` |
+
+MMLU's 30% is split between answer accuracy and output format. `F` is not independent of `R`: a
+non-compliant response cannot be counted correct, so format is both a prerequisite and a scored
+component. If you want accuracy to carry the full 30%, set `format_compliance: 0.0` and
+`general_retention: 0.30` in `configs/challenge.yaml`; format then acts only as a prerequisite.
+
+Because 70% of MMLU is in the public train split, `R` is held-out MMLU accuracy, not a pure measure
+of unseen general knowledge. `FORGETTING_WARNING` still compares it to the base model's held-out
+MMLU accuracy.
 
 Composite score (0–100):
 
@@ -133,8 +155,9 @@ E     = min(median_tps / base_median_tps, 1.25) / 1.25
 score = 100 × (0.60·B + 0.15·F + 0.15·R + 0.10·E)
 ```
 
-If the private holdout is enabled, the benchmark weight splits into `0.40·B + 0.20·H`, where `H` is
-holdout accuracy.
+If Suite C is enabled, the benchmark weight splits into `0.40·B + 0.20·H`, where `H` is Suite C
+accuracy. This is only appropriate when Suite C is a separate task set. With the generated MMLU
+holdout, `H` measures the same items as `R` and double-counts MMLU; leave Suite C disabled.
 
 Also recorded per run: `livebench_delta` (`B − base_livebench_avg`), `median_tps`,
 `p95_latency_sec`, `mean_completion_tokens`, `peak_vram_mb` and `wall_clock_sec`.

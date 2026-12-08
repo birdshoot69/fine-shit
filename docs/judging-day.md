@@ -68,15 +68,17 @@ is missing, records a different GPU name, or records a different session
 
 ## Expected runtime (estimates, not measurements)
 
-Item counts are fixed by the config: 200 `instruction_following` + 150 `data_analysis` LiveBench items,
-and 100 MMLU items; a smoke run is 5 per LiveBench category and 10 MMLU items.
+Item counts are fixed by the config: 200 `instruction_following` + 150 `data_analysis` LiveBench
+items. A scored run averages the 60 + 45 holdout items when `data/holdout/` is present, but inspect
+still generates all 350 items and the harness filters the log afterwards. MMLU runs 30 holdout items
+when present, otherwise the 100-item sample. A smoke run is 5 per LiveBench category and 10 MMLU items.
 
 | Step | T4 estimate | What dominates |
 | --- | --- | --- |
 | `setup_colab.sh` | 5–12 min | vLLM + torch download |
 | `baseline --smoke-test` | 3–6 min | weight download and load, then ~20 requests |
 | `run <team> --smoke-test` | 1–3 min | weights already cached |
-| `baseline --force` (full) | 25–60 min | 350 LiveBench items + 100 MMLU items |
+| `baseline --force` (full) | 25–60 min | 350 LiveBench items + 30 MMLU holdout items (100 without holdout) |
 | `run-all --force` (full, per team) | 25–60 min | the same, per submission |
 
 These are estimates from the item counts on a 0.6B fp16 model and have **not** been measured (the build

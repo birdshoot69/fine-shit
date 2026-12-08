@@ -9,7 +9,9 @@
 #   vllm.gpu_memory_utilization: 0.90   (was 0.85)
 challenge:
   name: "Sub-1B LLM Fine-Tuning Hackathon"
-  base_model: "Qwen/Qwen3-0.6B"          # Swap to Qwen/Qwen2.5-0.5B for strict public-only cutoff
+  base_model: "Qwen/Qwen3-0.6B"          # Fixed; no other base model is accepted
+  base_model_type: "qwen3"
+  base_architectures: ["Qwen3ForCausalLM"]
   max_parameters: 1000000000             # Hard ceiling: strictly under 1B total parameters
   allow_trust_remote_code: false         # Security invariant; never enable
 
@@ -54,6 +56,9 @@ benchmarks:
 
 scoring:
   weights:
+    # Effective per task: instruction following 0.30, data analysis 0.30,
+    # MMLU 0.30 (0.15 accuracy + 0.15 format), inference efficiency 0.10.
+    # For equal task accuracy, use format_compliance 0.0 and general_retention 0.30.
     livebench: 0.60
     format_compliance: 0.15
     general_retention: 0.15

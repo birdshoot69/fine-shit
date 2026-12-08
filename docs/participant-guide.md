@@ -128,9 +128,11 @@ machine-readable reason:
 | | `REMOTE_FETCH_FAILED` | The Hub could not be reached, or the repo or revision does not exist |
 | `untrusted_code` | `AUTO_MAP_PRESENT` | `config.json` declares `auto_map`, which would execute participant code |
 | | `TRUST_REMOTE_CODE_REQUIRED` | `config.json` sets `trust_remote_code: true` |
+| | `QUANTIZED_WEIGHTS` | `config.json` declares `quantization_config`; only full-precision safetensors are accepted |
+| | `MODEL_FAMILY_MISMATCH` | A merged checkpoint's `model_type` or `architectures` is not the fixed base model |
 | `parameter_count` | `PARAMETER_LIMIT_EXCEEDED` | Base + adapter is 1B parameters or more |
 | | `PARAMETER_COUNT_UNKNOWN` | The weights publish no safetensors metadata to audit |
-| | `BASE_MODEL_MISMATCH` | A LoRA adapter was trained against something other than `challenge.base_model` |
+| | `BASE_MODEL_MISMATCH` | A merged checkpoint declares another model family, or a LoRA adapter was trained against something other than `challenge.base_model` |
 | | `MISSING_ADAPTER_CONFIG` / `MISSING_ADAPTER_WEIGHTS` | The LoRA submission is missing `adapter_config.json` or `adapter_model*.safetensors` |
 | | `SAFETENSORS_UNREADABLE` | A safetensors header could not be parsed |
 | `system_prompt` | `SYSTEM_PROMPT_TOO_LONG` | The system prompt exceeds 512 characters |
@@ -177,17 +179,29 @@ is missing, names a different GPU, or comes from a different session (a differen
 `/proc/sys/kernel/random/boot_id`). A baseline from someone else's machine is worse than no baseline.
 
 A smoke run is 5 LiveBench items per category and 10 MMLU items, so it exercises the whole pipeline —
-validation, server start, both suites, scoring — in a couple of minutes per model.
+validation, server start, both main suites (LiveBench and MMLU), scoring — in a couple of minutes per model.
 
 ## 6. What the run measures
 
 | Term | Source | Detail |
 | --- | --- | --- |
-| `livebench_avg` | LiveBench via the `inspect` CLI | 200 `instruction_following` + 150 `data_analysis` items in a full run |
+| `livebench_avg` | LiveBench via the `inspect` CLI | 60 `instruction_following` + 45 `data_analysis` holdout items when `data/holdout/` is present; 200 + 150 otherwise |
 | `format_compliance` | The MMLU suite's answers | Balanced `<think>`/`</think>` tags and a final answer the parser can read |
-| `retention_accuracy` | 100 MMLU items from `cais/mmlu` (seed 42) | Reported against the base model's own retention |
+| `retention_accuracy` | MMLU `cais/mmlu` (seed 42) | 30 holdout items when `data/holdout/` is present; the 100-item sample otherwise |
 | `median_tps` | The MMLU suite's timed requests | Tokens/sec, compared to the base model on the same GPU |
 | `peak_vram_mb`, `wall_clock_sec` | vLLM and the runner | Recorded per run for audit, not scored |
+
+Effective weights across the three task types: LiveBench instruction following 30%, LiveBench data
+analysis 30%, MMLU 30% (15% accuracy + 15% format), efficiency 10%. MMLU accuracy is therefore 15%,
+not a full third; the other 15% rewards the `Answer: X` format. If you want accuracy to carry the
+full 30%, change `format_compliance` to 0.0 and `general_retention` to 0.30 in
+`configs/challenge.yaml`. `format_compliance` is also a prerequisite for `retention_accuracy`: a
+non-compliant answer is never counted correct. Because 70% of MMLU is in the public train split,
+`retention_accuracy` is held-out MMLU accuracy, not a pure measure of unseen general knowledge.
+
+Suite C (`private_holdout`) adds a 20% term only when it is a **separate** holdout task set. The
+generated `data/holdout/private_holdout.jsonl` is the MMLU holdout, so enabling Suite C on it
+double-counts MMLU. Leave it disabled unless you replace that file with custom items.
 
 When `data/holdout/` is present, the LiveBench and MMLU terms are computed on the 30% holdout
 partition; `result.json` records `livebench_scopes` and `retention_scope` so a score can be traced to
@@ -211,7 +225,7 @@ to read.
 | `AUTO_MAP_PRESENT` / `TRUST_REMOTE_CODE_REQUIRED` | The checkpoint needs custom code. Re-export it as plain weights — the harness will not execute participant code. |
 | `SERVER_STARTUP_ERROR` | vLLM did not become ready within `startup_timeout_sec` (180 s). Usually out-of-memory or an unsupported dtype: on a T4 use `configs/challenge.colab-t4.yaml`. |
 | `EVAL_TIMEOUT` | A LiveBench category hit its 3600 s bound. Usually a server that stopped answering; check `vllm.log`. |
-| `FORGETTING_WARNING` | Not a failure — a flag. Your MMLU retention fell below 50% of the base model's, so the model lost general ability while gaining its task skill. |
+| `FORGETTING_WARNING` | Not a failure — a flag. Your held-out MMLU accuracy fell below 50% of the base model's, so the model lost general ability while gaining its task skill. |
 
 More detail on any of this is in `SPEC.md`, and the readings this harness took where the spec left room
 are in [implementation-notes.md](implementation-notes.md).

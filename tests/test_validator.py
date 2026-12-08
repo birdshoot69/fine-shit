@@ -30,6 +30,8 @@ CHECK_NAMES = [
     "fingerprint",
 ]
 
+QWEN3_CONFIG = {"model_type": "qwen3", "architectures": ["Qwen3ForCausalLM"]}
+
 
 def challenge(**overrides) -> ChallengeConfig:
     return ChallengeConfig.model_validate(challenge_dict(**overrides))
@@ -62,7 +64,7 @@ def test_valid_local_submission_passes(valid_local_submission):
 def test_valid_merged_hf_submission_passes(tmp_path):
     repo, revision = "alice/qwen3-0.6b-sft", "a1b2c3d4e5f6"
     remote = FakeRemote(
-        texts={(repo, "config.json"): json.dumps({"model_type": "qwen3"})},
+        texts={(repo, "config.json"): json.dumps(QWEN3_CONFIG)},
         parameters={repo: 596_049_920},
         files={repo: [("config.json", 900), ("model.safetensors", 1_192_099_840)]},
     )
@@ -120,7 +122,7 @@ def test_unpinned_revision_is_rejected(tmp_path, revision):
 def test_short_commit_sha_is_accepted_as_pinned(tmp_path):
     repo = "alice/qwen3-0.6b-sft"
     remote = FakeRemote(
-        texts={(repo, "config.json"): json.dumps({"model_type": "qwen3"})},
+        texts={(repo, "config.json"): json.dumps(QWEN3_CONFIG)},
         parameters={repo: 596_049_920},
         files={repo: [("model.safetensors", 10)]},
     )
@@ -293,10 +295,38 @@ def test_missing_weights_directory_is_rejected(tmp_path):
     assert "weights" in result.failures[0].detail
 
 
+def test_a_merged_checkpoint_from_another_model_family_is_rejected(tmp_path):
+    submission_dir = tmp_path / "submissions" / "team_alpha"
+    write_model_dir(
+        submission_dir / "weights",
+        config={"model_type": "llama", "architectures": ["LlamaForCausalLM"]},
+    )
+    manifest = write_manifest(submission_dir / "submission.yaml")
+    result = validate(manifest, challenge())
+    assert not result.passed
+    assert Reason.MODEL_FAMILY_MISMATCH.value in reasons(result)
+
+
+def test_quantized_weights_are_rejected(tmp_path):
+    submission_dir = tmp_path / "submissions" / "team_alpha"
+    write_model_dir(
+        submission_dir / "weights",
+        config={
+            "model_type": "qwen3",
+            "architectures": ["Qwen3ForCausalLM"],
+            "quantization_config": {"quant_method": "gptq"},
+        },
+    )
+    manifest = write_manifest(submission_dir / "submission.yaml")
+    result = validate(manifest, challenge())
+    assert not result.passed
+    assert Reason.QUANTIZED_WEIGHTS.value in reasons(result)
+
+
 def test_missing_safetensors_is_rejected(tmp_path):
     submission_dir = tmp_path / "submissions" / "team_alpha"
     (submission_dir / "weights").mkdir(parents=True)
-    (submission_dir / "weights" / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
+    (submission_dir / "weights" / "config.json").write_text(json.dumps(QWEN3_CONFIG))
     manifest = write_manifest(submission_dir / "submission.yaml")
     result = validate(manifest, challenge())
     assert not result.passed

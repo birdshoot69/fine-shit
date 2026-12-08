@@ -88,6 +88,8 @@ class SubmissionType(StrEnum):
 class ChallengeMeta(StrictModel):
     name: str
     base_model: str
+    base_model_type: str = "qwen3"
+    base_architectures: list[str] = Field(default_factory=lambda: ["Qwen3ForCausalLM"])
     max_parameters: int = Field(gt=0)
     allow_trust_remote_code: bool
 
