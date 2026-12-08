@@ -213,3 +213,9 @@ submission steps.
 
 `results/` contains `baseline.json`, `runs/<team_id>/result.json`, raw traces for each suite,
 `vllm.log`, and the published `LEADERBOARD.md`, `leaderboard.csv` and `summary.json`.
+
+## Web UI
+
+`make web` serves the submission and leaderboard UI at `http://127.0.0.1:8080`. It writes
+`submissions/<team>/submission.yaml`, launches `hackathon-eval validate`, and imports
+`results/runs/*/result.json` into the leaderboard. See [web/README.md](web/README.md).

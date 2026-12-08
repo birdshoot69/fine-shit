@@ -36,6 +36,9 @@ eval_sets/private_holdout.jsonl
 data/*
 !data/README.md
 
+# Web backend database and job logs
+web/data/
+
 # Training exports and checkpoints
 training/export/
 training/runs/

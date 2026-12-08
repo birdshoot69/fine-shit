@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sub-1B Fine-Tuning Hackathon</title>
+  <meta name="description" content="Deterministic evaluation and leaderboard for the Sub-1B LLM fine-tuning hackathon." />
+  <script type="module" src="https://ui-sdk.dev/web@0.js"></script>
+  <link rel="stylesheet" href="https://ui-sdk.dev/web@0.css" />
+  <link rel="stylesheet" href="assets/site.css" />
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+</head>
+<body data-page="info">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="sticky-top">
+  <header class="site-header">
+    <div class="shell">
+      <a class="brand" href="index.html">
+        <span class="brand-mark">S1B</span>
+        <span>Sub-1B Fine-Tuning<small>Hackathon evaluation</small></span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="index.html" data-nav="info">Info</a>
+        <a href="submit.html" data-nav="submit">Submit</a>
+        <a href="leaderboard.html" data-nav="leaderboard">Leaderboard</a>
+      </nav>
+    </div>
+  </header>
+  <div class="deadline-banner">
+    <div class="shell">
+      <span>Submission deadline: 15 Dec 2026, 12:00 IST (06:30 UTC)</span>
+      <span class="deadline-countdown" data-deadline="2026-12-15T06:30:00Z" role="timer">…</span>
+    </div>
+  </div>
+  </div>
+  <main class="shell" id="main">
+
+<section class="hero">
+  <p class="eyebrow">Sub-1B LLM Fine-Tuning Hackathon</p>
+  <h1>Fine-tune a small model. Get a deterministic score.</h1>
+  <p class="lead">
+    Fine-tune <strong>Qwen/Qwen3-0.6B</strong>, submit merged safetensors weights or a LoRA adapter,
+    and the harness validates the checkpoint, serves it with vLLM, runs the fixed suites, and
+    publishes a leaderboard. No LLM judge and no participant code execution. The web backend writes submissions and runs the harness; the Python harness is authoritative.
+  </p>
+  <div class="actions">
+    <a class="btn primary" href="submit.html">Submit your model</a>
+    <a class="btn" href="leaderboard.html">View leaderboard</a>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <div>
+      <p class="eyebrow">Rules</p>
+      <h2>What you submit</h2>
+    </div>
+  </div>
+  <article class="card">
+    <h3>Model</h3>
+    <dl class="spec-list">
+      <div><dt>Base model</dt><dd>Qwen/Qwen3-0.6B (fixed; <span class="mono">model_type: qwen3</span>, <span class="mono">architectures: Qwen3ForCausalLM</span>)</dd></div>
+      <div><dt>Parameter limit</dt><dd>Strictly under 1,000,000,000, including a LoRA adapter</dd></div>
+      <div><dt>Format</dt><dd>Merged Hugging Face or local safetensors checkpoint, or a PEFT LoRA adapter (<span class="mono">adapter_config.json</span> plus <span class="mono">adapter_model*.safetensors</span>)</dd></div>
+      <div><dt>Rejected</dt><dd>Any other base model or architecture, <span class="mono">quantization_config</span>, GGUF, ONNX, remote code, and unpinned Hub revisions</dd></div>
+    </dl>
+  </article>
+</section>
+
+<section class="section" aria-labelledby="datasets-heading">
+  <div class="section-head">
+    <div>
+      <p class="eyebrow">Datasets</p>
+      <h2 id="datasets-heading">Dataset details</h2>
+    </div>
+  </div>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Dataset task types">
+    <table class="data-table">
+      <caption class="visually-hidden">Dataset task types, suites, required outputs, and grading</caption>
+      <thead>
+        <tr>
+          <th scope="col">Data task_type</th>
+          <th scope="col">Suite</th>
+          <th scope="col">What the model must produce</th>
+          <th scope="col">How it is graded</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="mono">constrained_generation</span></td>
+          <td>A1: LiveBench instruction_following</td>
+          <td>Free-form text satisfying constraints</td>
+          <td>LiveBench constraint checkers</td>
+        </tr>
+        <tr>
+          <td><span class="mono">structured_generation</span></td>
+          <td>A2: LiveBench data_analysis</td>
+          <td>JSON, table, join mapping</td>
+          <td>Task-specific checkers (cta, tablereformat, tablejoin)</td>
+        </tr>
+        <tr>
+          <td><span class="mono">multiple_choice</span></td>
+          <td>B: MMLU</td>
+          <td><span class="mono">Answer: X</span></td>
+          <td>Format parser + exact letter match</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="section" aria-labelledby="scoring-heading">
+  <div class="section-head">
+    <div>
+      <p class="eyebrow">Evaluation</p>
+      <h2 id="scoring-heading">How it is scored</h2>
+    </div>
+  </div>
+  <article class="card">
+    <table class="weight-table" aria-label="Effective task weights">
+      <thead><tr><th>Task</th><th>Effective weight</th></tr></thead>
+      <tbody>
+        <tr><td>LiveBench instruction following</td><td>0.30</td></tr>
+        <tr><td>LiveBench data analysis</td><td>0.30</td></tr>
+        <tr><td>MMLU (accuracy + format)</td><td>0.30</td></tr>
+        <tr><td>Inference efficiency</td><td>0.10</td></tr>
+      </tbody>
+    </table>
+  </article>
+</section>
+
+</main>
+  <footer>
+    <div class="shell">Have fun !!</div>
+  </footer>
+  <script type="module">
+    import { setActiveNav, initDeadline } from "./assets/ui.js";
+    setActiveNav();
+    initDeadline();
+  </script>
+</body>
+</html>

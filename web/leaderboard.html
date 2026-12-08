@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Leaderboard · Sub-1B Fine-Tuning Hackathon</title>
+  <meta name="description" content="Deterministic leaderboard for the Sub-1B fine-tuning hackathon." />
+  <script type="module" src="https://ui-sdk.dev/web@0.js"></script>
+  <link rel="stylesheet" href="https://ui-sdk.dev/web@0.css" />
+  <link rel="stylesheet" href="assets/site.css" />
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+</head>
+<body data-page="leaderboard">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="sticky-top">
+  <header class="site-header">
+    <div class="shell">
+      <a class="brand" href="index.html">
+        <span class="brand-mark">S1B</span>
+        <span>Sub-1B Fine-Tuning<small>Hackathon evaluation</small></span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="index.html" data-nav="info">Info</a>
+        <a href="submit.html" data-nav="submit">Submit</a>
+        <a href="leaderboard.html" data-nav="leaderboard">Leaderboard</a>
+      </nav>
+    </div>
+  </header>
+  <div class="deadline-banner">
+    <div class="shell">
+      <span>Submission deadline: 15 Dec 2026, 12:00 IST (06:30 UTC)</span>
+      <span class="deadline-countdown" data-deadline="2026-12-15T06:30:00Z" role="timer">…</span>
+    </div>
+  </div>
+  </div>
+  <main class="shell" id="main">
+
+<section class="hero" style="padding-bottom:20px">
+  <div class="section-head" style="margin-bottom:0">
+    <div>
+      <p class="eyebrow">Leaderboard</p>
+      <h1 style="font-size:clamp(2rem,4vw,3.1rem)">Leaderboard</h1>
+      <p class="lead" id="data-note">Scores are imported from <span class="mono">results/runs/*/result.json</span>.</p>
+    </div>
+    <div class="actions" style="margin-top:0">
+      <a class="btn primary" href="submit.html">Submit a model</a>
+    </div>
+  </div>
+</section>
+
+<section class="stats" aria-label="Leaderboard summary">
+  <div class="stat"><span>Scored teams</span><strong id="stat-scored">0</strong></div>
+  <div class="stat"><span>Top composite</span><strong id="stat-top">n/a</strong></div>
+  <div class="stat"><span>Best LiveBench delta</span><strong id="stat-delta">n/a</strong></div>
+  <div class="stat"><span>Queue</span><strong id="stat-queue">0</strong></div>
+</section>
+
+<section class="card" style="padding:0; overflow:hidden">
+  <div class="toolbar" style="padding:16px 16px 0; margin-bottom:0">
+    <div class="grow">
+      <ui-field>
+        <ui-field-label>Search</ui-field-label>
+        <ui-input><input id="search" type="search" placeholder="Team, display name, or technique" aria-label="Search leaderboard" /></ui-input>
+      </ui-field>
+    </div>
+    <ui-field>
+      <ui-field-label>Technique</ui-field-label>
+      <ui-select id="technique-filter" default-value="__all__">
+        <ui-select-trigger>
+          <button type="button"><ui-select-value></ui-select-value><span aria-hidden="true">▾</span></button>
+        </ui-select-trigger>
+        <ui-select-content>
+          <ui-select-item value="__all__">All techniques</ui-select-item>
+        </ui-select-content>
+      </ui-select>
+    </ui-field>
+    <span class="small muted" id="table-count" style="padding-bottom:12px">0 entries</span>
+  </div>
+
+  <div class="table-wrap" style="border:0;border-top:1px solid var(--line);margin-top:16px" tabindex="0" role="region" aria-label="Ranked submissions">
+    <table>
+      <caption class="visually-hidden">Ranked submissions with composite score, LiveBench average, format compliance, MMLU retention, and median tokens per second.</caption>
+      <thead>
+        <tr>
+          <th scope="col" class="num">Rank</th>
+          <th scope="col">Team</th>
+          <th scope="col" class="num">Composite</th>
+          <th scope="col" class="num col-livebench">LiveBench</th>
+          <th scope="col" class="num col-delta">Delta</th>
+          <th scope="col" class="num col-format">Format</th>
+          <th scope="col" class="num col-retention">Retention</th>
+          <th scope="col" class="num col-tps">Median TPS</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody id="leaderboard-body">
+        <tr><td colspan="9" class="empty">Loading results…</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="section" aria-labelledby="queue-heading">
+  <div class="section-head">
+    <div>
+      <h2 id="queue-heading">Queue and failures</h2>
+      <p>Submissions waiting for validation or evaluation, and harness failures.</p>
+    </div>
+  </div>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Submission queue">
+    <table>
+      <caption class="visually-hidden">Submissions waiting for validation or evaluation, including failures.</caption>
+      <thead>
+        <tr>
+          <th scope="col">Team</th>
+          <th scope="col">Status</th>
+          <th scope="col" class="col-type">Type</th>
+          <th scope="col" class="col-source">Model source</th>
+          <th scope="col">Updated</th>
+          <th scope="col" class="col-detail">Detail</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="queue-body">
+        <tr><td colspan="7" class="empty">Loading queue…</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<script type="module" src="assets/leaderboard.js"></script>
+
+  </main>
+  <footer>
+    <div class="shell">Have fun !!</div>
+  </footer>
+  <script type="module">
+    import { setActiveNav, initDeadline } from "./assets/ui.js";
+    setActiveNav();
+    initDeadline();
+  </script>
+</body>
+</html>
