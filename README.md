@@ -29,12 +29,10 @@ Two things: the model weights and one manifest file.
 
 | Field | Meaning |
 | --- | --- |
-| `team_id` | Lowercase letters, digits and underscores; must match the directory name |
 | `display_name` | Name shown on the leaderboard |
-| `members` | Participant names |
 | `technique` | Free-form tag, for example `sft`, `dpo`, `grpo`, `distill` |
 | `submission_type` | `merged_hf`, `local_weights`, or `lora_adapter` |
-| `model_source` | Hugging Face repo ID or relative path under `submissions/<team_id>/` |
+| `model_source` | Hugging Face repo ID or weights file |
 | `revision` | Required commit SHA for a Hugging Face repo; not a branch |
 | `system_prompt` | Optional, at most 512 characters; used for the MMLU and holdout suites only |
 | `notes` | Short description of the fine-tune |
