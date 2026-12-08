@@ -2,7 +2,7 @@
 
 Save this document as `SPEC.md` in a fresh repository and hand it directly to your coding agent.
 
-> **Critical Pre-Build Note (Contamination Reality Check):** Public LiveBench datasets on Hugging Face (`huggingface.co/datasets/livebench/`) hold questions uploaded through April 7, 2025 (reflecting the `2024-11-25` public release), while newer releases remain held back from public Hugging Face mirrors. Querying `instruction_following` (200 items) and `data_analysis` (150 items) at post-April 2025 dates still runs cleanly, but it evaluates those active `2024-11-25` rows. To guarantee strict zero-contamination, this spec includes a **Private Holdout Suite** hook and lets you swap the base model to `Qwen/Qwen2.5-0.5B` (Sept 2024) in one config line if you want public LiveBench alone to post-date the base model.
+> **Critical Pre-Build Note (Contamination Reality Check):** Public LiveBench datasets on Hugging Face (`huggingface.co/datasets/livebench/`) hold questions uploaded through April 7, 2025 (reflecting the `2024-11-25` public release), while newer releases remain held back from public Hugging Face mirrors. Querying `instruction_following` (200 items) and `data_analysis` (150 items) at post-April 2025 dates still runs cleanly, but it evaluates those active `2024-11-25` rows. The base model is fixed to `Qwen/Qwen3-0.6B`; it is not swappable. The generated 70/30 train/holdout split and the optional **Private Holdout Suite** hook are the contamination mitigations.
 
 ## 1. Objective & Scope
 
@@ -64,7 +64,9 @@ hackathon-eval/
 ```yaml
 challenge:
   name: "Sub-1B LLM Fine-Tuning Hackathon"
-  base_model: "Qwen/Qwen3-0.6B"          # Swap to Qwen/Qwen2.5-0.5B for strict public-only cutoff
+  base_model: "Qwen/Qwen3-0.6B"          # Fixed; no other base model is accepted
+  base_model_type: "qwen3"
+  base_architectures: ["Qwen3ForCausalLM"]
   max_parameters: 1000000000             # Hard ceiling: strictly under 1B total parameters
   allow_trust_remote_code: false         # Security invariant; never enable
 
@@ -145,7 +147,7 @@ notes: "Trained 2 epochs SFT + 500 steps GRPO on synthetic constraint data."
 Before spinning up `vLLM`, every submission must pass all checks. Any failure writes a `FAILED_VALIDATION` result JSON with exact reasons and skips inference without crashing the batch run.
 
 1. **Schema & Path Safety:** Validate via Pydantic. Reject path traversal (`..`) for local weights and enforce `revision` (pinned git commit hash, not `"main"`) for Hugging Face repos.
-2. **No Untrusted Code:** Inspect `config.json` and fail if `auto_map` exists or requires `trust_remote_code=True`.
+2. **Fixed Model, No Untrusted Code:** Inspect `config.json` and fail if `auto_map` exists or requires `trust_remote_code=True`; fail if `quantization_config` is present (full-precision safetensors only); fail if `model_type` or `architectures` do not match `challenge.base_model_type` / `challenge.base_architectures`.
 3. **Parameter Count Audit (Anti-Cheat):**
 * For `merged_hf` / `local_weights`: Read tensor shapes directly from `*.safetensors` headers (using `safetensors.safe_open(..., framework="pt")` metadata without loading full weights into GPU RAM) and sum total parameter count. Reject if `total_params >= challenge.max_parameters`.
 * For `lora_adapter`: Parse `adapter_config.json`, verify `base_model_name_or_path` matches `challenge.base_model` (or local canonical base path), verify adapter weights exist, and verify `base_params + adapter_params < challenge.max_parameters`.
@@ -213,7 +215,7 @@ A response is **format-compliant** if and only if all three conditions hold:
 3. After removing any complete `<think>...</think>` blocks, the remaining visible answer matches regex `r"Answer:\s*([A-D])\b"` (take the final match if multiple exist).
 
 * **Accuracy:** Count a sample as correct only if it is format-compliant AND the extracted letter matches ground truth.
-* **Speed Metrics:** Compute `median_tps` (median of `completion_tokens / elapsed_sec` across all 100 items), `p95_latency_sec`, and `mean_completion_tokens`.
+* **Speed Metrics:** Compute `median_tps` (median of `completion_tokens / elapsed_sec` across the scored MMLU items: 100 by default, or the holdout subset when configured), `p95_latency_sec`, and `mean_completion_tokens`.
 
 ### 4.5 Suite C (Optional) — Private Holdout Runner (`runners/holdout_runner.py`)
 
@@ -240,6 +242,26 @@ Let:
 * $E = \min\left(\frac{\text{median\_tps}}{\text{base\_median\_tps}}, \, 1.25\right) \div 1.25 \in [0, 1]$ (normalizing speed against the base model on the same GPU makes efficiency hardware-agnostic; matching base speed earns `0.80`, beating base by 25% earns `1.00`)
 
 $$\text{Composite Score} = 100 \times (0.60 \cdot B + 0.15 \cdot F + 0.15 \cdot R + 0.10 \cdot E)$$
+
+$B$ is the unweighted mean of the two LiveBench category scores: each category counts equally, not in
+proportion to its item count. The effective weights across the three task types are:
+
+| Task | Effective weight | Components |
+| --- | --- | --- |
+| LiveBench instruction following | 0.30 | half of $B$ |
+| LiveBench data analysis | 0.30 | half of $B$ |
+| MMLU | 0.30 | $0.15 \cdot R$ (accuracy) + $0.15 \cdot F$ (format) |
+| Inference efficiency | 0.10 | $E$ |
+
+$R$ is MMLU accuracy on the evaluated MMLU partition. With the generated 70/30 split it is held-out
+MMLU accuracy, so it is a retention/forgetting guard rather than a pure measure of unseen general
+knowledge. $F$ is a prerequisite for $R$: a non-compliant response is never counted correct, but it
+still lowers $F$.
+
+The optional $H$ term is appropriate only when the private holdout is a **separate** task set. The
+generated `data/holdout/private_holdout.jsonl` is the MMLU holdout, so enabling Suite C on it
+double-counts MMLU ($R$ and $H$ measure the same items). Leave Suite C disabled unless the organizer
+supplies custom holdout items.
 
 ### Reported Columns & Diagnostic Flags
 

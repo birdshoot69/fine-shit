@@ -10,10 +10,13 @@ import pytest
 from hackathon_eval.data import (
     DataError,
     _file_entry,
+    flatten_record,
     load_split,
+    push_to_hub,
     split_records,
     verify_splits,
     write_jsonl,
+    write_parquet,
 )
 from hackathon_eval.runners.sanity_runner import mmlu_id
 
@@ -132,6 +135,61 @@ def test_load_split_requires_an_explicit_holdout_opt_in(tmp_path):
         load_split("holdout", root=tmp_path)
     holdout = load_split("holdout", allow_holdout=True, root=tmp_path)
     assert [record["id"] for record in holdout] == ["b"]
+
+
+def test_flatten_record_is_stable_and_json_encodes_nested_values():
+    record = {
+        "id": "x",
+        "split": "train",
+        "source": "livebench/data_analysis",
+        "category": "data_analysis",
+        "task_type": "structured_generation",
+        "reference": {"label": "a"},
+        "kwargs": [{"num_words": 4}],
+        "choices": ["a", "b"],
+    }
+    flat = flatten_record(record)
+    assert flat["task_type"] == "structured_generation"
+    assert flat["choices"] == ["a", "b"]
+    assert json.loads(flat["reference"]) == {"label": "a"}
+    assert json.loads(flat["kwargs"]) == [{"num_words": 4}]
+    assert flat["turns"] == []
+
+
+def test_write_parquet_roundtrips_the_flat_schema(tmp_path):
+    pytest.importorskip("datasets")
+    records = [
+        {
+            "id": f"id-{index}",
+            "split": "train",
+            "source": "cais/mmlu",
+            "category": "mmlu",
+            "task_type": "multiple_choice",
+            "prompt": "p",
+            "choices": ["a", "b", "c", "d"],
+            "answer": "A",
+            "response": "Answer: A",
+        }
+        for index in range(3)
+    ]
+    path = tmp_path / "train.parquet"
+    assert write_parquet(path, records) == 3
+
+    from datasets import load_dataset
+
+    dataset = load_dataset("parquet", data_files=str(path), split="train")
+    assert dataset.num_rows == 3
+    assert dataset[0]["task_type"] == "multiple_choice"
+
+
+def test_push_to_hub_refuses_the_same_repository():
+    with pytest.raises(DataError, match="different repositories"):
+        push_to_hub(train_repo="me/data", holdout_repo="me/data")
+
+
+def test_push_to_hub_requires_a_prepared_split(tmp_path):
+    with pytest.raises(DataError, match="prepare"):
+        push_to_hub(output_dir=tmp_path, train_repo="me/train", holdout_repo="me/holdout")
 
 
 def test_load_split_rejects_a_record_with_the_wrong_label(tmp_path):

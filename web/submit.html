@@ -81,7 +81,7 @@
             <ui-segmented-control-item value="complete">Complete weights</ui-segmented-control-item>
             <ui-segmented-control-item value="lora">LoRA weights</ui-segmented-control-item>
           </ui-segmented-control>
-          <ui-field-description>Complete weights are a merged model. LoRA weights are an adapter on Qwen/Qwen3-0.6B.</ui-field-description>
+          <ui-field-description>Complete weights are a merged Qwen3 model. LoRA weights are a PEFT adapter on Qwen/Qwen3-0.6B.</ui-field-description>
         </ui-field>
       </div>
 
@@ -149,11 +149,12 @@
     <section class="card">
       <h3>Before you submit</h3>
       <ul class="checklist">
+        <li>Fixed base family: <span class="mono">model_type: qwen3</span> and <span class="mono">Qwen3ForCausalLM</span>.</li>
         <li>Total parameters are strictly under 1B.</li>
         <li>Hub links must include a commit SHA.</li>
-        <li>No <span class="mono">auto_map</span> or remote code.</li>
+        <li>No <span class="mono">quantization_config</span>, <span class="mono">auto_map</span>, or remote code.</li>
+        <li>PEFT LoRA adapters must name <span class="mono">Qwen/Qwen3-0.6B</span> as the base model.</li>
         <li>System prompt is at most 512 characters.</li>
-        <li>Complete weights or a LoRA adapter — no GGUF, ONNX, or quantized files.</li>
       </ul>
       <div class="callout" style="margin-top:14px">
         A submitted model appears in the validation queue. Check and evaluation run through the harness.

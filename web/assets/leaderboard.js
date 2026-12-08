@@ -150,7 +150,11 @@ function renderBaseline(data) {
   }
   const metrics = baseline.metrics || {};
   const hardware = baseline.hardware || {};
-  dataNote.innerHTML = `Baseline: <span class="mono">${escapeHtml(baseline.base_model || "base model")}</span> on ${escapeHtml(hardware.gpu_name || "unknown GPU")}, ${escapeHtml(baseline.dtype || "unknown dtype")} — LiveBench ${formatNumber(metrics.livebench_avg, 4)}, retention ${formatPct(metrics.retention_accuracy)}, ${formatNumber(metrics.median_tps, 1)} tok/s.`;
+  const livebenchScopes = metrics.livebench_scopes
+    ? Object.values(metrics.livebench_scopes)
+    : [];
+  const scope = livebenchScopes.includes("holdout") ? "holdout" : "full source";
+  dataNote.innerHTML = `Baseline: <span class="mono">${escapeHtml(baseline.base_model || "base model")}</span> on ${escapeHtml(hardware.gpu_name || "unknown GPU")}, ${escapeHtml(baseline.dtype || "unknown dtype")} — LiveBench ${formatNumber(metrics.livebench_avg, 4)} (${escapeHtml(scope)}), retention ${formatPct(metrics.retention_accuracy)}, ${formatNumber(metrics.median_tps, 1)} tok/s.`;
 }
 
 function populateTechniques(rows) {

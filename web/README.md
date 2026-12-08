@@ -57,5 +57,5 @@ The UI uses ui-sdk for fields, inputs, textareas, segmented controls, file input
   for example `Team Alpha` becomes `team_alpha`, with a numeric suffix if it already exists.
 - Uploaded files are real files under `submissions/<team>/`; `DELETE` removes that directory.
 - The backend never runs participant code. It invokes the harness CLI, whose validator rejects
-  remote code and enforces the parameter limit.
+  remote code, other model families, quantization configs, and oversized checkpoints.
 - Evaluation is serialized. A second Evaluate request waits behind the running one.

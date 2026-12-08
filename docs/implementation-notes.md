@@ -16,7 +16,9 @@ a weight, a normalization rule, an anti-cheat check or the config schema.
    at or above the 1.25× cap scores exactly 1.00.
 5. **The holdout weight is carved out of the LiveBench weight** (`livebench − private_holdout_weight`),
    so with the shipped defaults the benchmark term is `0.40·B + 0.20·H` and the composite still
-   maxes at 100.
+   maxes at 100. This is only meaningful when Suite C is a separate task set. The generated
+   `data/holdout/private_holdout.jsonl` is the MMLU holdout, so enabling Suite C on it double-counts
+   the MMLU items already scored by `R`; leave it disabled unless custom holdout items replace it.
 6. **`system_prompt` applies to Suites B and C only.** LiveBench's prompts belong to the task and
    inspect offers no hook for a participant prompt; injecting one there would let a submission
    override benchmark instructions.

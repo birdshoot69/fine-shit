@@ -51,10 +51,10 @@
   <article class="card">
     <h3>Model</h3>
     <dl class="spec-list">
-      <div><dt>Base model</dt><dd>Qwen/Qwen3-0.6B</dd></div>
+      <div><dt>Base model</dt><dd>Qwen/Qwen3-0.6B (fixed; <span class="mono">model_type: qwen3</span>, <span class="mono">architectures: Qwen3ForCausalLM</span>)</dd></div>
       <div><dt>Parameter limit</dt><dd>Strictly under 1,000,000,000, including a LoRA adapter</dd></div>
-      <div><dt>Format</dt><dd>Hugging Face safetensors: merged Hub repo, local checkpoint, or LoRA adapter</dd></div>
-      <div><dt>Rejected</dt><dd>GGUF, ONNX, quantized exports, remote code, and unpinned Hub revisions</dd></div>
+      <div><dt>Format</dt><dd>Merged Hugging Face or local safetensors checkpoint, or a PEFT LoRA adapter (<span class="mono">adapter_config.json</span> plus <span class="mono">adapter_model*.safetensors</span>)</dd></div>
+      <div><dt>Rejected</dt><dd>Any other base model or architecture, <span class="mono">quantization_config</span>, GGUF, ONNX, remote code, and unpinned Hub revisions</dd></div>
     </dl>
   </article>
 </section>
@@ -72,7 +72,17 @@
       <h3>Composite score</h3>
       <div class="formula">E = min(tps / base_tps, 1.25) / 1.25
 score = 100 × (0.60·B + 0.15·F + 0.15·R + 0.10·E)</div>
-      <p class="muted small" style="margin-top:10px">B = LiveBench average, F = format compliance, R = MMLU retention, E = efficiency. With the private holdout enabled, the benchmark term becomes <span class="mono">0.40·LiveBench + 0.20·Holdout</span>.</p>
+      <p class="muted small" style="margin-top:10px">B = LiveBench average, F = format compliance, R = MMLU retention, E = efficiency. The judged set is the 30% holdout: 60 instruction-following, 45 data-analysis, and 30 MMLU items. Without the holdout files, the full source is scored (200 / 150 / 100).</p>
+      <table class="weight-table" aria-label="Effective task weights">
+        <thead><tr><th>Task</th><th>Effective weight</th></tr></thead>
+        <tbody>
+          <tr><td>LiveBench instruction following</td><td>0.30</td></tr>
+          <tr><td>LiveBench data analysis</td><td>0.30</td></tr>
+          <tr><td>MMLU (accuracy + format)</td><td>0.30</td></tr>
+          <tr><td>Inference efficiency</td><td>0.10</td></tr>
+        </tbody>
+      </table>
+      <p class="muted small" style="margin-top:10px">Task types: <span class="mono">constrained_generation</span>, <span class="mono">structured_generation</span>, and <span class="mono">multiple_choice</span>. Suite C is optional; when enabled, the benchmark term becomes <span class="mono">0.40·B + 0.20·Holdout</span>.</p>
     </article>
     <article class="card">
       <h3>Run order</h3>
@@ -80,11 +90,11 @@ score = 100 × (0.60·B + 0.15·F + 0.15·R + 0.10·E)</div>
         <li><strong>Validate</strong> the manifest, path, revision, parameter count, and fingerprint. No GPU needed.</li>
         <li><strong>Baseline</strong> the untouched base model on the same GPU and boot session.</li>
         <li><strong>Serve</strong> the submission with vLLM at fixed decoding settings.</li>
-        <li><strong>Run</strong> LiveBench instruction-following and data-analysis, 100 MMLU items, and the optional holdout.</li>
+        <li><strong>Run</strong> the scored holdout: 60 instruction-following, 45 data-analysis, and 30 MMLU items.</li>
         <li><strong>Score</strong> from the recorded metrics and publish the leaderboard.</li>
       </ol>
       <div class="callout" style="margin-top:14px">
-        <strong>Private holdout.</strong> The official held-out set is organizer-only and disabled by default. Participants can run the public Suites locally.
+        <strong>Suite C.</strong> The generated MMLU holdout is already scored by retention, so Suite C stays disabled unless replaced with a different task set. The baseline and every submission must run with the same holdout files present.
       </div>
     </article>
   </div>
