@@ -36,6 +36,14 @@ livebench = [
   "inspect-ai>=0.3.30",
   "livebench @ git+https://github.com/UKGovernmentBEIS/inspect_evals.git#subdirectory=packages/livebench",
 ]
+# Training boilerplate in training/. GPU recommended; LoRA is the default path.
+train = [
+  "accelerate>=1.0",
+  "datasets>=2.20",
+  "peft>=0.13",
+  "torch>=2.4",
+  "transformers>=4.51.0",
+]
 
 [project.scripts]
 hackathon-eval = "hackathon_eval.cli:app"
@@ -48,12 +56,13 @@ packages = ["src/hackathon_eval"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "tests"]
+pythonpath = ["src", "tests", "."]
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "tests", "training", "tools"]
+extend-exclude = ["training/*.ipynb"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]

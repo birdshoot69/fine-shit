@@ -18,6 +18,7 @@ htmlcov/
 # summary.json are deliberately not ignored: they are the auditable output of a frozen config.
 results/runs/
 results/demo/
+results/smoke/
 *.eval
 *.eval.gz
 
@@ -37,3 +38,7 @@ data/*
 
 # Web backend database and job logs
 web/data/
+
+# Training exports and checkpoints
+training/export/
+training/runs/

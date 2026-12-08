@@ -187,6 +187,28 @@ produce the retention and format scores:
 Only completion tokens are counted, and the MMLU stream is sequential, so the number reflects
 single-stream generation speed for this model on this GPU.
 
+## Training starter
+
+`training/` holds a small boilerplate in both forms:
+
+- `training/train.py` — CLI and reusable functions.
+- `training/train.ipynb` — the same flow as notebook cells.
+
+It loads the public train split, makes a personal 90/10 train/validation split, trains
+`Qwen/Qwen3-0.6B`, evaluates on that personal split, and exports either a PEFT LoRA adapter or merged
+full weights. It never reads `data/holdout/`.
+
+```bash
+make setup
+make train-setup
+make data
+.venv/bin/python training/train.py --mode lora --export both
+```
+
+Outputs land under `training/export/` with copyable `submission_lora.yaml` and
+`submission_full.yaml`. See [training/README.md](training/README.md) for the flags, export layout and
+submission steps.
+
 ## Output
 
 `results/` contains `baseline.json`, `runs/<team_id>/result.json`, raw traces for each suite,
