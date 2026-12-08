@@ -60,3 +60,29 @@ export function setActiveNav() {
     node.textContent = String(new Date().getFullYear());
   }
 }
+
+export function initDeadline() {
+  const node = document.querySelector("[data-deadline]");
+  if (!node) return;
+  const target = new Date(node.dataset.deadline).getTime();
+  if (Number.isNaN(target)) return;
+
+  let interval = null;
+  const update = () => {
+    const remaining = target - Date.now();
+    if (remaining <= 0) {
+      node.textContent = "Submissions closed";
+      if (interval) window.clearInterval(interval);
+      return;
+    }
+    const seconds = Math.floor(remaining / 1000);
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const secs = seconds % 60;
+    node.textContent = `${days}d ${hours}h ${minutes}m ${secs}s left`;
+  };
+
+  update();
+  interval = window.setInterval(update, 1000);
+}

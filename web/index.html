@@ -12,6 +12,7 @@
 </head>
 <body data-page="info">
   <a class="skip-link" href="#main">Skip to content</a>
+  <div class="sticky-top">
   <header class="site-header">
     <div class="shell">
       <a class="brand" href="index.html">
@@ -25,6 +26,13 @@
       </nav>
     </div>
   </header>
+  <div class="deadline-banner">
+    <div class="shell">
+      <span>Submission deadline: 15 Dec 2026, 12:00 IST (06:30 UTC)</span>
+      <span class="deadline-countdown" data-deadline="2026-12-15T06:30:00Z" role="timer">…</span>
+    </div>
+  </div>
+  </div>
   <main class="shell" id="main">
 
 <section class="hero">
@@ -126,14 +134,12 @@ bash colab/run_eval.sh run team_name --smoke-test</div>
 
   </main>
   <footer>
-    <div class="shell">
-      <span>Deterministic evaluation harness · no LLM judge · no participant code executed.</span>
-      <span><a href="leaderboard.html">Leaderboard</a> · <a href="submit.html">Submit a model</a> · <span data-year></span></span>
-    </div>
+    <div class="shell">Have fun !!</div>
   </footer>
   <script type="module">
-    import { setActiveNav } from "./assets/ui.js";
+    import { setActiveNav, initDeadline } from "./assets/ui.js";
     setActiveNav();
+    initDeadline();
   </script>
 </body>
 </html>

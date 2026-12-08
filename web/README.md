@@ -53,6 +53,7 @@ The UI uses ui-sdk for fields, inputs, textareas, segmented controls, file input
 
 ## Notes
 
+- The deadline banner reads `data-deadline` on each page. Update that ISO timestamp in all three pages when the deadline changes.
 - The UI never asks for a submission directory. The backend creates one from the display name,
   for example `Team Alpha` becomes `team_alpha`, with a numeric suffix if it already exists.
 - Uploaded files are real files under `submissions/<team>/`; `DELETE` removes that directory.

@@ -31,13 +31,32 @@ h1, h2, h3 { line-height: 1.15; letter-spacing: -0.02em; }
 .shell { width: min(1080px, calc(100% - 40px)); margin: 0 auto; }
 
 /* Header */
-.site-header {
+.sticky-top {
   position: sticky;
   top: 0;
   z-index: 30;
   background: var(--white);
+}
+.site-header {
+  position: static;
+  background: var(--white);
   border-bottom: 1px solid var(--black);
 }
+.deadline-banner {
+  background: var(--white);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.deadline-banner .shell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 0;
+}
+.deadline-countdown { color: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .site-header .shell {
   display: flex;
   align-items: center;
@@ -111,7 +130,7 @@ h3 { margin: 0 0 6px; font-size: 1rem; font-weight: 700; }
 }
 .card.soft { background: var(--surface-2); }
 .grid { display: grid; gap: 14px; }
-.grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
 .grid > *, .hero-grid > *, .submit-layout > * { min-width: 0; }
 .card p:last-child { margin-bottom: 0; }
 
@@ -318,7 +337,7 @@ td.score { font-weight: 700; }
 
 /* Footer */
 footer { border-top: 1px solid var(--line); background: var(--white); }
-footer .shell { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 18px 0; color: var(--muted); font-size: 0.8rem; }
+footer .shell { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; padding: 18px 0; color: var(--muted); font-size: 0.8rem; }
 footer a { color: var(--ink); text-decoration: none; font-weight: 700; }
 footer a:hover { text-decoration: underline; }
 
@@ -462,4 +481,8 @@ ui-toast-close button { border: 1px solid var(--line-strong); background: var(--
   .col-livebench, .col-type, .col-source, .col-weights, .col-fingerprint { display: none; }
   td.team { min-width: 100px; }
   th, td { padding: 8px 5px; }
+}
+
+@media (max-width: 560px) {
+  .deadline-banner .shell { flex-wrap: wrap; gap: 2px; font-size: 10px; padding: 4px 0; }
 }
