@@ -29,16 +29,19 @@ benchmarks:
       - "instruction_following"
       - "data_analysis"
     max_connections: 16
+    holdout_ids_path: "data/holdout/livebench_ids.json"
   sanity_mmlu:
     dataset: "cais/mmlu"
     subset: "all"
     split: "test"
+    revision: "c30699e8356da336a370243923dbaf21066bb9fe"
     sample_size: 100
     seed: 42
     warmup_requests: 3
+    holdout_ids_path: "data/holdout/mmlu_ids.json"
   private_holdout:
     enabled: false
-    path: "eval_sets/private_holdout.jsonl"
+    path: "data/holdout/private_holdout.jsonl"
 
 scoring:
   weights:

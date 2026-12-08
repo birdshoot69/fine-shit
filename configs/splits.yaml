@@ -1,0 +1,5 @@
+# Train/holdout partition for the hackathon datasets (not an evaluation rule).
+# The holdout is written under data/holdout/, which is gitignored; it is loaded only when an
+# organizer explicitly enables it. Change train_ratio and rerun `make data` to re-split.
+seed: 42
+train_ratio: 0.70

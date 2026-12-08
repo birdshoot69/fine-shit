@@ -189,3 +189,59 @@ def test_a_log_without_a_numeric_score_is_a_category_error(tmp_path):
     )
     assert score.score is None
     assert "no numeric score" in score.error
+
+
+def _sample_log(scores: dict[str, float]) -> str:
+    return json.dumps(
+        {
+            "status": "success",
+            "results": {
+                "completed_samples": len(scores),
+                "scores": [
+                    {"metrics": {"accuracy": {"value": sum(scores.values()) / len(scores)}}}
+                ],
+            },
+            "samples": [
+                {"id": sample_id, "scores": {"livebench_scorer": {"value": score}}}
+                for sample_id, score in scores.items()
+            ],
+        }
+    )
+
+
+def test_holdout_ids_score_only_the_selected_samples(tmp_path):
+    def fake_run(command, **kwargs):
+        log_dir = Path(command[command.index("--log-dir") + 1])
+        (log_dir / "run.eval").write_text(_sample_log({"a": 0.0, "b": 1.0, "c": 1.0}))
+        return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+
+    score = run_category(
+        team_id="team_alpha",
+        category="instruction_following",
+        config=config(),
+        output_dir=tmp_path,
+        holdout_ids={"b", "c"},
+        exec_=fake_run,
+    )
+    assert score.score == pytest.approx(1.0)
+    assert score.samples == 2
+    assert score.scope == "holdout"
+
+
+def test_a_missing_holdout_sample_is_a_category_error(tmp_path):
+    def fake_run(command, **kwargs):
+        log_dir = Path(command[command.index("--log-dir") + 1])
+        (log_dir / "run.eval").write_text(_sample_log({"a": 1.0}))
+        return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+
+    score = run_category(
+        team_id="team_alpha",
+        category="instruction_following",
+        config=config(),
+        output_dir=tmp_path,
+        holdout_ids={"a", "b"},
+        exec_=fake_run,
+    )
+    assert score.score is None
+    assert "holdout incomplete" in score.error
+    assert score.scope == "holdout"

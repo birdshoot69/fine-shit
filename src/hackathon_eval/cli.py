@@ -17,7 +17,7 @@ from . import __version__
 from .config import ChallengeConfig, ConfigError, load_challenge
 from .leaderboard import LeaderboardError, generate
 from .runners.holdout_runner import HoldoutError, run_holdout
-from .runners.livebench_runner import LiveBenchError, run_livebench
+from .runners.livebench_runner import LiveBenchError, load_holdout_ids, run_livebench
 from .runners.sanity_runner import run_sanity
 from .scoring import (
     FLAG_FORGETTING,
@@ -56,6 +56,36 @@ def main(ctx: typer.Context) -> None:
     if ctx.invoked_subcommand is None:
         typer.echo(ctx.get_help())
         raise typer.Exit()
+
+
+def _holdout_scope_mismatch(
+    config: ChallengeConfig, baseline_payload: dict[str, Any], *, smoke_test: bool
+) -> str | None:
+    """Refuse to mix a holdout-scored baseline with a full-source run, or the reverse."""
+    metrics = baseline_payload.get("metrics") or {}
+    baseline_scopes = metrics.get("livebench_scopes")
+    if baseline_scopes:
+        baseline_holdout = any(scope == "holdout" for scope in baseline_scopes.values())
+        current_holdout = (
+            False
+            if smoke_test
+            else load_holdout_ids(config.benchmarks.livebench.holdout_ids_path) is not None
+        )
+        if baseline_holdout != current_holdout:
+            return (
+                "the baseline LiveBench scope differs from this run; regenerate the baseline "
+                "with the same data/holdout files present"
+            )
+    baseline_retention = metrics.get("retention_scope")
+    if baseline_retention in ("holdout", "sample"):
+        mmlu_path = config.benchmarks.sanity_mmlu.holdout_ids_path
+        current_retention = bool(mmlu_path and Path(mmlu_path).is_file())
+        if (baseline_retention == "holdout") != current_retention:
+            return (
+                "the baseline MMLU scope differs from this run; regenerate the baseline "
+                "with the same data/holdout files present"
+            )
+    return None
 
 
 def _challenge(path: Path | None) -> ChallengeConfig:
@@ -224,8 +254,10 @@ def baseline(
             "livebench_avg": livebench["livebench_avg"],
             "livebench_categories": livebench["livebench_categories"],
             "livebench_samples": livebench["livebench_samples"],
+            "livebench_scopes": livebench.get("livebench_scopes"),
             "livebench_source": "inspect",
             "retention_accuracy": sanity["retention_accuracy"],
+            "retention_scope": sanity.get("retention_scope"),
             "format_compliance_rate": sanity["format_compliance_rate"],
             "median_tps": sanity["median_tps"],
             "p95_latency_sec": sanity["p95_latency_sec"],
@@ -269,6 +301,10 @@ def _run_one(
         return 1
     baseline_payload = read_json(baseline_path)
     baseline = Baseline.from_payload(baseline_payload)
+    mismatch = _holdout_scope_mismatch(config, baseline_payload, smoke_test=smoke_test)
+    if mismatch is not None:
+        typer.echo(f"refusing to score {team_id}: {mismatch}", err=True)
+        return 1
     hardware = hardware_payload()
     compatible, reason = hardware_matches_baseline(baseline_payload.get("hardware"), hardware)
     if not compatible:
@@ -345,11 +381,13 @@ def _run_one(
         "livebench_avg": livebench["livebench_avg"],
         "livebench_categories": livebench["livebench_categories"],
         "livebench_samples": livebench["livebench_samples"],
+        "livebench_scopes": livebench.get("livebench_scopes"),
         "livebench_source": "inspect",
         "holdout_accuracy": holdout.get("holdout_accuracy"),
         "holdout_samples": holdout.get("holdout_samples"),
         "holdout_verifiers": holdout.get("holdout_verifiers"),
         "retention_accuracy": sanity["retention_accuracy"],
+        "retention_scope": sanity.get("retention_scope"),
         "format_compliance_rate": sanity["format_compliance_rate"],
         "median_tps": sanity["median_tps"],
         "p95_latency_sec": sanity["p95_latency_sec"],

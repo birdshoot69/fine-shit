@@ -93,19 +93,23 @@ its server.
 ## Organizer judging-day runbook (SPEC.md §6.4)
 
 ```bash
-# 1. Freeze configs/challenge.yaml and verify GPU is idle
+# 1. Prepare the private holdout on the judging machine and prove it is disjoint
+make data
+make data-verify
+
+# 2. Freeze configs/challenge.yaml and verify GPU is idle
 nvidia-smi
 
-# 2. Validate all submissions upfront (fast fail on bad manifests before burning GPU time)
+# 3. Validate all submissions upfront (fast fail on bad manifests before burning GPU time)
 for f in submissions/*/submission.yaml; do hackathon-eval validate "$f"; done
 
-# 3. Compute canonical baseline on the judging GPU
+# 4. Compute canonical baseline on the judging GPU
 hackathon-eval baseline --force
 
-# 4. Run full batch evaluation (idempotent: safe to resume if interrupted)
+# 5. Run full batch evaluation (idempotent: safe to resume if interrupted)
 hackathon-eval run-all --continue-on-error
 
-# 5. Generate final shareable leaderboard
+# 6. Generate final shareable leaderboard
 hackathon-eval leaderboard --output-dir results/
 ```
 

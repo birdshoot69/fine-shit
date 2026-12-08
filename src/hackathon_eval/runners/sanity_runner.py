@@ -7,6 +7,7 @@ through the ``samples`` argument instead.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import statistics
 import time
@@ -38,17 +39,28 @@ class MmluSample:
     question: str
     choices: tuple[str, str, str, str]
     answer_index: int
+    subject: str = ""
 
     @property
     def answer(self) -> str:
         return LETTERS[self.answer_index]
 
 
-def load_mmlu_samples(cfg: SanityMMLUSettings, limit: int) -> list[MmluSample]:
+def mmlu_id(subject: str, question: str, choices: Sequence[str]) -> str:
+    """The stable id used by both the split tool and the holdout filter."""
+    payload = "\0".join([subject, question, *[str(choice) for choice in choices]]).encode("utf-8")
+    return "mmlu:" + hashlib.sha256(payload).hexdigest()[:16]
+
+
+def load_mmlu_samples(
+    cfg: SanityMMLUSettings, limit: int, revision: str | None = None
+) -> list[MmluSample]:
     """``load_dataset(...).shuffle(seed).select(range(limit))`` exactly as SPEC.md §4.4 states."""
     from datasets import load_dataset
 
-    dataset = load_dataset(cfg.dataset, cfg.subset, split=cfg.split)
+    dataset = load_dataset(
+        cfg.dataset, cfg.subset, split=cfg.split, revision=revision or cfg.revision
+    )
     dataset = dataset.shuffle(seed=cfg.seed)
     rows = dataset.select(range(min(limit, len(dataset))))
     samples: list[MmluSample] = []
@@ -61,6 +73,7 @@ def load_mmlu_samples(cfg: SanityMMLUSettings, limit: int) -> list[MmluSample]:
                 question=str(row["question"]),
                 choices=choices,  # type: ignore[arg-type]
                 answer_index=int(row["answer"]),
+                subject=str(row["subject"]),
             )
         )
     return samples
@@ -74,6 +87,19 @@ def build_prompt(sample: MmluSample) -> str:
         choice_2=sample.choices[2],
         choice_3=sample.choices[3],
     )
+
+
+def _load_holdout_ids(path: str | None) -> set[str] | None:
+    if not path:
+        return None
+    target = Path(path)
+    if not target.is_file():
+        return None
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    if isinstance(payload, dict):
+        payload = payload.get("ids", [])
+    ids = {str(item) for item in payload}
+    return ids or None
 
 
 def build_client(base_url: str, config: ChallengeConfig) -> Any:
@@ -143,7 +169,23 @@ def run_sanity(
     """Warm up, then measure every sample; write ``sanity_traces.jsonl`` and return the metrics."""
     cfg = config.benchmarks.sanity_mmlu
     limit = SMOKE_MMLU_ITEMS if smoke_test else cfg.sample_size
-    selected = list(samples) if samples is not None else load_mmlu_samples(cfg, limit)
+    if samples is not None:
+        selected = list(samples)
+        scope = "provided"
+    else:
+        selected = load_mmlu_samples(cfg, cfg.sample_size)
+        holdout_ids = _load_holdout_ids(cfg.holdout_ids_path)
+        if holdout_ids is not None:
+            selected = [
+                sample
+                for sample in selected
+                if mmlu_id(sample.subject, sample.question, sample.choices) in holdout_ids
+            ]
+            scope = "holdout"
+        else:
+            scope = "sample"
+    if not selected:
+        raise ValueError("the MMLU selection is empty; check the holdout ids path")
     selected = selected[:limit]
     client = client if client is not None else build_client(base_url, config)
 
@@ -186,4 +228,5 @@ def run_sanity(
 
     metrics = _summarise(traces)
     metrics["sanity_traces_path"] = str(traces_path)
+    metrics["retention_scope"] = scope
     return metrics

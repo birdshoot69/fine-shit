@@ -89,4 +89,10 @@ for name in (
         print(f"  {name:<16} (not installed)")
 PY
 
+if [ -x "$PY" ] && [ "${SKIP_DATA:-0}" != "1" ] \
+   && { [ ! -f data/split_manifest.json ] || [ "${FORCE_DATA:-0}" = "1" ]; }; then
+  log "preparing the 70/30 train/holdout split"
+  "$PY" -m hackathon_eval.data prepare
+fi
+
 log "environment ready: $REPO_ROOT/$VENV"

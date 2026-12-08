@@ -81,6 +81,24 @@ but it is marked format-non-compliant and, for MMLU, incorrect.
 | General retention | `cais/mmlu`, subset `all`, split `test`, seed 42 | 100 items |
 | Private holdout (optional) | Organizer JSONL with deterministic verifiers | 20–50 items |
 
+## Data splits
+
+`make data` downloads the sources and writes a deterministic 70/30 train/holdout split:
+
+| Partition | Share | Records | LiveBench IF | LiveBench DA | MMLU |
+| --- | --- | --- | --- | --- | --- |
+| Train | 70% | 315 | 140 | 105 | 70 |
+| Holdout | 30% | 135 | 60 | 45 | 30 |
+
+The seed and ratio are in `configs/splits.yaml`. `make data-verify` recomputes hashes and proves the
+partitions are disjoint. The holdout lives in `data/holdout/`, is gitignored, and is never published.
+
+When the holdout files exist, the harness scores LiveBench and MMLU on the holdout ids and records
+`livebench_scopes` and `retention_scope` in every result. Without them it scores the full source.
+`--smoke-test` cannot select LiveBench holdout ids, so LiveBench smoke scores use the full source;
+MMLU smoke scores use the holdout sample. See [data/README.md](data/README.md) for the layout,
+loading API, and leak rules.
+
 ## Metrics
 
 | Metric | What it measures | Weight |

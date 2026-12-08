@@ -14,7 +14,29 @@ are counted as base + adapter.
 Any training method is allowed — SFT, DPO, GRPO, distillation, a mixture. `technique` is a free-form
 string that appears on the leaderboard for transparency, and nothing validates it.
 
-## 2. Choose how to publish the model
+## 2. Use the shared data split
+
+The harness evaluates the same sources you can train on. `make data` downloads them and writes a
+deterministic 70/30 split:
+
+| Partition | Share | Records | Where |
+| --- | --- | --- | --- |
+| Train | 70% | 315 | `data/train/` — public, safe to train on |
+| Holdout | 30% | 135 | `data/holdout/` — private, never train on it |
+
+```python
+from hackathon_eval.data import load_split
+
+train = load_split("train")
+train_mmlu = load_split("train", category="mmlu")
+```
+
+Split your own train/validation set out of `data/train/`. The organizer holds `data/holdout/` back
+and scores the ranking on it; `load_split("holdout")` refuses to load without `allow_holdout=True`.
+Every record carries `"split": "train"` or `"split": "holdout"`, and `make data-verify` fails if an
+id appears in both partitions or a file changed. Do not commit or redistribute the holdout.
+
+## 3. Choose how to publish the model
 
 There are three submission types. In every case you put one `submission.yaml` in
 `submissions/<your_team_name>/`; that directory name is the team identifier used on the leaderboard
@@ -78,7 +100,7 @@ Optional, at most 512 characters. It is prepended for the MMLU retention suite a
 only — benchmark prompts belong to the task, so nothing you set there reaches LiveBench. An empty or
 null value means the default empty system prompt.
 
-## 3. What the harness checks before it runs anything
+## 4. What the harness checks before it runs anything
 
 `hackathon-eval validate <path>` runs all five checks without a GPU. Each failure carries a
 machine-readable reason:
@@ -105,7 +127,7 @@ machine-readable reason:
 The fingerprint is what makes a result auditable: it is written into `result.json` beside the score, so a
 leaderboard entry can be tied to exactly the manifest and weights that produced it.
 
-## 4. Test yourself before the deadline
+## 5. Test yourself before the deadline
 
 Two levels, in increasing cost.
 
@@ -145,7 +167,7 @@ is missing, names a different GPU, or comes from a different session (a differen
 A smoke run is 5 LiveBench items per category and 10 MMLU items, so it exercises the whole pipeline —
 validation, server start, both suites, scoring — in a couple of minutes per model.
 
-## 5. What the run measures
+## 6. What the run measures
 
 | Term | Source | Detail |
 | --- | --- | --- |
@@ -155,13 +177,19 @@ validation, server start, both suites, scoring — in a couple of minutes per mo
 | `median_tps` | The MMLU suite's timed requests | Tokens/sec, compared to the base model on the same GPU |
 | `peak_vram_mb`, `wall_clock_sec` | vLLM and the runner | Recorded per run for audit, not scored |
 
+When `data/holdout/` is present, the LiveBench and MMLU terms are computed on the 30% holdout
+partition; `result.json` records `livebench_scopes` and `retention_scope` so a score can be traced to
+the data it was measured on. Without the holdout files, the harness scores the full source. A
+`--smoke-test` run uses the full LiveBench source (inspect cannot select holdout ids with `--limit`)
+and the first 10 MMLU holdout items, so smoke numbers are not comparable to full runs.
+
 Every run writes to `results/runs/<team_id>/`: `result.json` (metrics, weights, fingerprint),
 `sanity_traces.jsonl` (one line per MMLU item — the prompt, what your model actually emitted, whether
 its tags were balanced, whether the answer parsed, latency and tokens/sec), `vllm.log`, and
 `inspect_logs/<category>/` for LiveBench. When a score surprises you, `sanity_traces.jsonl` is the file
 to read.
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 | Symptom | Cause and fix |
 | --- | --- |

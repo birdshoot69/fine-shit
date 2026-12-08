@@ -14,10 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from ..config import ChallengeConfig
-from ..scoring import strip_reasoning_blocks
+from ..scoring import parse_format_compliance, strip_reasoning_blocks
 
 SMOKE_HOLDOUT_ITEMS = 5
-VERIFIERS = ("exact_match", "json_keys", "regex_and_forbidden")
+VERIFIERS = ("exact_match", "json_keys", "regex_and_forbidden", "multiple_choice")
 BULLET_PATTERN = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S")
 JSON_BLOCK_PATTERN = re.compile(r"\{.*\}", re.DOTALL)
 FENCE_PATTERN = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
@@ -120,6 +120,15 @@ def _verify_json_keys(answer: str, expected: Any) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _verify_multiple_choice(answer: str, expected: Any) -> tuple[bool, str]:
+    verdict = parse_format_compliance(answer, "stop")
+    if not verdict.compliant:
+        return False, verdict.reason
+    if verdict.answer != str(expected).strip().upper():
+        return False, "wrong_answer"
+    return True, "ok"
+
+
 def _verify_regex_and_forbidden(answer: str, expected: Any) -> tuple[bool, str]:
     if not isinstance(expected, dict):
         return False, "invalid_expectation"
@@ -139,6 +148,7 @@ _VERIFIER_FUNCTIONS = {
     "exact_match": _verify_exact_match,
     "json_keys": _verify_json_keys,
     "regex_and_forbidden": _verify_regex_and_forbidden,
+    "multiple_choice": _verify_multiple_choice,
 }
 
 

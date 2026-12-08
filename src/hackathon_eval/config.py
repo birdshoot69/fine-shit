@@ -139,6 +139,7 @@ class LiveBenchSettings(StrictModel):
     release_date: str
     categories: list[str]
     max_connections: int = Field(ge=1)
+    holdout_ids_path: str | None = None
 
     @field_validator("release_date", mode="before")
     @classmethod
@@ -173,6 +174,8 @@ class SanityMMLUSettings(StrictModel):
     sample_size: int = Field(gt=0)
     seed: int
     warmup_requests: int = Field(ge=0)
+    revision: str | None = None
+    holdout_ids_path: str | None = None
 
 
 class PrivateHoldoutSettings(StrictModel):

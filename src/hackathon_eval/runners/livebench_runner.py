@@ -34,6 +34,7 @@ class CategoryScore:
     samples: int
     log_path: str | None = None
     error: str | None = None
+    scope: str = "full"
 
 
 def build_inspect_command(
@@ -139,6 +140,48 @@ def extract_samples(payload: Mapping[str, Any]) -> int:
     return 0
 
 
+def extract_sample_scores(payload: Mapping[str, Any]) -> dict[str, float]:
+    """Per-sample scores from an inspect log, keyed by the sample id (LiveBench question_id)."""
+    samples = payload.get("samples")
+    if not isinstance(samples, list):
+        return {}
+    scores: dict[str, float] = {}
+    for sample in samples:
+        if not isinstance(sample, dict):
+            continue
+        identifier = sample.get("id") or sample.get("sample_id")
+        raw = sample.get("scores", sample.get("score"))
+        value: float | None = None
+        if isinstance(raw, dict):
+            for candidate in raw.values():
+                if isinstance(candidate, dict):
+                    candidate = candidate.get("value")
+                if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                    value = float(candidate)
+                    break
+        elif isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            value = float(raw)
+        if identifier is not None and value is not None:
+            scores[str(identifier)] = value
+    return scores
+
+
+def load_holdout_ids(path: str | None) -> dict[str, list[str]] | None:
+    """Category -> question_ids. Missing file means the full benchmark is scored."""
+    if not path:
+        return None
+    target = Path(path)
+    if not target.is_file():
+        return None
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise LiveBenchError(f"{target}: invalid JSON ({exc})") from exc
+    if not isinstance(payload, dict):
+        raise LiveBenchError(f"{target}: expected a category -> ids mapping")
+    return {str(category): [str(item) for item in ids] for category, ids in payload.items()}
+
+
 def parse_eval_log(path: Path | str) -> dict[str, Any]:
     """Read one ``.eval`` / ``.json`` log; prefers ``inspect_ai.log.read_eval_log`` when present."""
     log_path = Path(path)
@@ -158,6 +201,7 @@ def parse_eval_log(path: Path | str) -> dict[str, Any]:
     return {
         "score": extract_score(payload),
         "samples": extract_samples(payload),
+        "sample_scores": extract_sample_scores(payload),
         "status": payload.get("status"),
     }
 
@@ -178,6 +222,7 @@ def run_category(
     config: ChallengeConfig,
     output_dir: Path | str,
     smoke_test: bool = False,
+    holdout_ids: set[str] | None = None,
     exec_: Callable[..., Any] = subprocess.run,
     timeout_sec: float = DEFAULT_CATEGORY_TIMEOUT_SEC,
 ) -> CategoryScore:
@@ -211,6 +256,36 @@ def run_category(
         parsed = parse_eval_log(log_path)
     except Exception as exc:  # noqa: BLE001 - a corrupt log is a failed category, not a crash
         return CategoryScore(category, None, 0, str(log_path), f"unreadable log: {exc}")
+    if holdout_ids:
+        if not parsed["sample_scores"]:
+            return CategoryScore(
+                category,
+                None,
+                0,
+                str(log_path),
+                "log carries no per-sample scores for the holdout filter",
+                "holdout",
+            )
+        scoped = {
+            sample_id: score
+            for sample_id, score in parsed["sample_scores"].items()
+            if sample_id in holdout_ids
+        }
+        missing = sorted(set(holdout_ids) - set(scoped))
+        if missing:
+            return CategoryScore(
+                category,
+                None,
+                len(scoped),
+                str(log_path),
+                f"holdout incomplete: {len(missing)} of {len(holdout_ids)} ids are absent "
+                f"from the eval log (first: {missing[0]})",
+                "holdout",
+            )
+        score = sum(scoped.values()) / len(scoped)
+        return CategoryScore(
+            category, float(score), len(scoped), str(log_path), scope="holdout"
+        )
     if parsed["score"] is None:
         return CategoryScore(
             category, None, parsed["samples"], str(log_path), "log carries no numeric score"
@@ -229,6 +304,13 @@ def run_livebench(
     """Run every configured category and average them unweighted (SPEC.md §4.3)."""
     if not config.benchmarks.livebench.enabled:
         raise LiveBenchError("benchmarks.livebench.enabled is false; the harness scores LiveBench")
+    holdout = None if smoke_test else load_holdout_ids(config.benchmarks.livebench.holdout_ids_path)
+    if holdout is not None:
+        missing = [c for c in config.benchmarks.livebench.categories if not holdout.get(c)]
+        if missing:
+            raise LiveBenchError(
+                f"holdout ids are missing categories: {', '.join(missing)}"
+            )
     results = [
         run_category(
             team_id=team_id,
@@ -236,6 +318,7 @@ def run_livebench(
             config=config,
             output_dir=output_dir,
             smoke_test=smoke_test,
+            holdout_ids=set(holdout[category]) if holdout is not None else None,
             exec_=exec_,
         )
         for category in config.benchmarks.livebench.categories
@@ -248,6 +331,7 @@ def run_livebench(
         else None,
         "livebench_categories": {result.category: result.score for result in results},
         "livebench_samples": {result.category: result.samples for result in results},
+        "livebench_scopes": {result.category: result.scope for result in results},
         "livebench_logs": {result.category: result.log_path for result in results},
         "livebench_errors": {
             result.category: result.error for result in results if result.score is None

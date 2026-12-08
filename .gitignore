@@ -30,3 +30,7 @@ results/demo/
 
 # Organizer-only private holdout set (SPEC.md §2)
 eval_sets/private_holdout.jsonl
+
+# Generated dataset splits (data/README.md is the only tracked file)
+data/*
+!data/README.md
