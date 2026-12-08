@@ -1,0 +1,183 @@
+# Participant guide
+
+You are submitting a fine-tuned model to the Sub-1B LLM Fine-Tuning Hackathon. The harness does not
+train anything, and it never runs your code: it reads your manifest, checks the model it points at,
+serves that model with vLLM on the judging GPU, and scores what the model answers.
+
+## 1. Train your model elsewhere
+
+The base model is `Qwen/Qwen3-0.6B` (see `challenge.base_model` in `configs/challenge.yaml`). The hard
+rule is the parameter ceiling: **strictly under 1,000,000,000 parameters in total**, counted as the base
+model plus your adapter if you submit a LoRA. Merged checkpoints are counted exactly; LoRA submissions
+are counted as base + adapter.
+
+Any training method is allowed — SFT, DPO, GRPO, distillation, a mixture. `technique` is a free-form
+string that appears on the leaderboard for transparency, and nothing validates it.
+
+## 2. Choose how to publish the model
+
+There are three submission types. In every case you put one `submission.yaml` in
+`submissions/<team_id>/`, and `team_id` must match the directory name (lowercase letters, digits and
+underscores only).
+
+### `merged_hf` — a merged model on the Hugging Face Hub
+
+```yaml
+team_id: "team_yourname"
+display_name: "Team Your Name"
+members: ["alice", "bob"]
+technique: "sft"
+submission_type: "merged_hf"
+model_source: "your-hf-user/qwen3-0.6b-sft"
+revision: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"
+system_prompt: null
+notes: "SFT on 12k examples, 2 epochs."
+```
+
+`revision` must be a **commit SHA**, 7 to 40 lowercase hex characters. `main`, a tag that moves, or an
+empty field is rejected with `REVISION_NOT_PINNED` — the rule exists so what you submitted on the
+deadline is what gets judged. The repository must publish safetensors weights and, for the parameter
+audit, the Hub's published safetensors metadata; a repository that publishes none is rejected as
+`PARAMETER_COUNT_UNKNOWN`.
+
+### `local_weights` — a checkpoint directory inside your submission
+
+```yaml
+team_id: "team_yourname"
+display_name: "Team Your Name"
+members: ["alice", "bob"]
+technique: "grpo"
+submission_type: "local_weights"
+model_source: "weights"
+revision: null
+system_prompt: null
+notes: "Merged GRPO checkpoint, half precision."
+```
+
+`model_source` is a path relative to `submissions/<team_id>/`, and it must stay inside it: `..`, an
+absolute path or a symlink that resolves elsewhere is refused. The directory must contain `config.json`
+and one or more `*.safetensors` files. `submissions/team_example/` is this shape, with the weights
+deliberately absent.
+
+### `lora_adapter` — an adapter against the challenge base model
+
+```yaml
+team_id: "team_yourname"
+display_name: "Team Your Name"
+members: ["alice", "bob"]
+technique: "sft-lora"
+submission_type: "lora_adapter"
+model_source: "your-hf-user/qwen3-0.6b-lora"
+revision: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"
+system_prompt: null
+notes: "LoRA r=16 on all linear layers."
+```
+
+The adapter's `adapter_config.json` must have `base_model_name_or_path` pointing at
+`Qwen/Qwen3-0.6B`, otherwise the submission is rejected with `BASE_MODEL_MISMATCH`; the adapter
+directory needs `adapter_model*.safetensors`. A local adapter directory works the same way with
+`model_source: "adapter"` and `revision: null`.
+
+### About `system_prompt`
+
+Optional, at most 512 characters. It is prepended for the MMLU retention suite and the private holdout
+only — benchmark prompts belong to the task, so nothing you set there reaches LiveBench. An empty or
+null value means the default empty system prompt.
+
+## 3. What the harness checks before it runs anything
+
+`hackathon-eval validate <path>` runs all five checks without a GPU. Each failure carries a
+machine-readable reason:
+
+| Check | Reason | What it means |
+| --- | --- | --- |
+| `schema_and_path` | `SCHEMA_INVALID` | A field is missing, has the wrong type, or `team_id` is not lowercase/digits/underscores |
+| | `MODEL_PATH_NOT_FOUND` | A `local_weights` directory does not exist where `model_source` says |
+| | `PATH_TRAVERSAL` / `PATH_ABSOLUTE` / `PATH_OUTSIDE_SUBMISSION_DIR` | `model_source` escapes `submissions/<team_id>/` |
+| | `REVISION_NOT_PINNED` | A Hub source has no commit SHA in `revision` |
+| | `CONFIG_MISSING` / `CONFIG_UNREADABLE` | The model directory has no readable `config.json` |
+| | `MISSING_SAFETENSORS` | No `*.safetensors` weights were found |
+| | `REMOTE_FETCH_FAILED` | The Hub could not be reached, or the repo or revision does not exist |
+| `untrusted_code` | `AUTO_MAP_PRESENT` | `config.json` declares `auto_map`, which would execute participant code |
+| | `TRUST_REMOTE_CODE_REQUIRED` | `config.json` sets `trust_remote_code: true` |
+| `parameter_count` | `PARAMETER_LIMIT_EXCEEDED` | Base + adapter is 1B parameters or more |
+| | `PARAMETER_COUNT_UNKNOWN` | The weights publish no safetensors metadata to audit |
+| | `BASE_MODEL_MISMATCH` | A LoRA adapter was trained against something other than `challenge.base_model` |
+| | `MISSING_ADAPTER_CONFIG` / `MISSING_ADAPTER_WEIGHTS` | The LoRA submission is missing `adapter_config.json` or `adapter_model*.safetensors` |
+| | `SAFETENSORS_UNREADABLE` | A safetensors header could not be parsed |
+| `system_prompt` | `SYSTEM_PROMPT_TOO_LONG` | The system prompt exceeds 512 characters |
+| `fingerprint` | — | SHA-256 over the manifest, `config.json` and every tensor name and size; recorded, never a rejection |
+
+The fingerprint is what makes a result auditable: it is written into `result.json` beside the score, so a
+leaderboard entry can be tied to exactly the manifest and weights that produced it.
+
+## 4. Test yourself before the deadline
+
+Two levels, in increasing cost.
+
+### Level 1 — no GPU, seconds
+
+```bash
+hackathon-eval validate submissions/team_yourname/submission.yaml
+```
+
+This catches every schema and anti-cheat rejection above. It exits 0 and prints
+`team_yourname: validation passed (sha256:…)`, or exits non-zero and prints the failing check and reason:
+
+```console
+$ hackathon-eval validate submissions/team_example/submission.yaml
+team_example: validation FAILED
+  schema_and_path: MODEL_PATH_NOT_FOUND - model_source 'weights' is not a directory under …/submissions/team_example
+wrote results/runs/team_example/result.json
+```
+
+A rejected submission still writes a `FAILED_VALIDATION` record, so the failure is auditable.
+
+### Level 2 — a free T4, about fifteen minutes
+
+Run the smoke test on the same kind of card the judges use. In one Colab session:
+
+```bash
+bash colab/setup_colab.sh
+bash colab/run_eval.sh baseline --smoke-test
+bash colab/run_eval.sh run team_yourname --smoke-test
+```
+
+The two commands **must share a session**. The efficiency term divides your model's tokens/sec by the
+base model's tokens/sec *measured on the same card*, and `run` refuses to start if `results/baseline.json`
+is missing, names a different GPU, or comes from a different session (a different
+`/proc/sys/kernel/random/boot_id`). A baseline from someone else's machine is worse than no baseline.
+
+A smoke run is 5 LiveBench items per category and 10 MMLU items, so it exercises the whole pipeline —
+validation, server start, both suites, scoring — in a couple of minutes per model.
+
+## 5. What the run measures
+
+| Term | Source | Detail |
+| --- | --- | --- |
+| `livebench_avg` | LiveBench via the `inspect` CLI | 200 `instruction_following` + 150 `data_analysis` items in a full run |
+| `format_compliance` | The MMLU suite's answers | Balanced `<think>`/`</think>` tags and a final answer the parser can read |
+| `retention_accuracy` | 100 MMLU items from `cais/mmlu` (seed 42) | Reported against the base model's own retention |
+| `median_tps` | The MMLU suite's timed requests | Tokens/sec, compared to the base model on the same GPU |
+| `peak_vram_mb`, `wall_clock_sec` | vLLM and the runner | Recorded per run for audit, not scored |
+
+Every run writes to `results/runs/<team_id>/`: `result.json` (metrics, weights, fingerprint),
+`sanity_traces.jsonl` (one line per MMLU item — the prompt, what your model actually emitted, whether
+its tags were balanced, whether the answer parsed, latency and tokens/sec), `vllm.log`, and
+`inspect_logs/<category>/` for LiveBench. When a score surprises you, `sanity_traces.jsonl` is the file
+to read.
+
+## 6. Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `MODEL_PATH_NOT_FOUND` | `model_source` is a path that does not exist under your submission directory. Check it is relative and the directory is committed. |
+| `REVISION_NOT_PINNED` | `revision` is `main`, a tag, or blank. Replace it with the commit SHA (`git rev-parse HEAD` in your model repo, or the commit hash on the Hub's file page). |
+| `PARAMETER_LIMIT_EXCEEDED` | Base + adapter reached 1B. A 0.6B base plus a large LoRA can cross the line; shrink the rank or the trained modules. |
+| `AUTO_MAP_PRESENT` / `TRUST_REMOTE_CODE_REQUIRED` | The checkpoint needs custom code. Re-export it as plain weights — the harness will not execute participant code. |
+| `SERVER_STARTUP_ERROR` | vLLM did not become ready within `startup_timeout_sec` (180 s). Usually out-of-memory or an unsupported dtype: on a T4 use `configs/challenge.colab-t4.yaml`. |
+| `EVAL_TIMEOUT` | A LiveBench category hit its 3600 s bound. Usually a server that stopped answering; check `vllm.log`. |
+| `FORGETTING_WARNING` | Not a failure — a flag. Your MMLU retention fell below 50% of the base model's, so the model lost general ability while gaining its task skill. |
+
+More detail on any of this is in `SPEC.md`, and the readings this harness took where the spec left room
+are in [implementation-notes.md](implementation-notes.md).
