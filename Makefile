@@ -3,17 +3,18 @@ PY := $(VENV)/bin/python
 TRAIN_REPO ?=
 HOLDOUT_REPO ?=
 
-.PHONY: help setup test lint demo data data-verify data-push clean
+.PHONY: help setup test lint demo data data-verify data-push train-setup clean
 
 help:
 	@echo 'targets:'
-	@echo '  setup  create the Python 3.11 environment and install the harness with its dev extras'
+	@echo '  setup  create the Python 3.11 environment and install the harness with dev + data extras'
 	@echo '  test   run the test suite (no GPU, no network, no model download)'
-	@echo '  lint   ruff check over src and tests'
+	@echo '  lint   ruff check over src, tests, training and tools'
 	@echo '  demo   run the mocked end-to-end pipeline and print where LEADERBOARD.md landed'
 	@echo '  data   download and write the 70/30 train/holdout split'
 	@echo '  data-verify  recompute hashes and prove the partitions are disjoint'
 	@echo '  data-push    upload Parquet splits to TRAIN_REPO and HOLDOUT_REPO'
+	@echo '  train-setup  install the training extras (torch, transformers, peft, accelerate)'
 
 setup:
 	uv venv --python 3.11 $(VENV)
@@ -23,7 +24,7 @@ test:
 	$(PY) -m pytest
 
 lint:
-	$(VENV)/bin/ruff check src tests
+	$(VENV)/bin/ruff check src tests training tools
 
 demo:
 	$(PY) -m hackathon_eval.demo --workdir results/demo
@@ -36,6 +37,9 @@ data-verify:
 
 data-push:
 	$(PY) -m hackathon_eval.data push --train-repo "$(TRAIN_REPO)" --holdout-repo "$(HOLDOUT_REPO)"
+
+train-setup:
+	uv pip install --python $(PY) -e ".[train]"
 
 clean:
 	rm -rf .pytest_cache .ruff_cache

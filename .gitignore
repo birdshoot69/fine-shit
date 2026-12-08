@@ -18,6 +18,7 @@ htmlcov/
 # summary.json are deliberately not ignored: they are the auditable output of a frozen config.
 results/runs/
 results/demo/
+results/smoke/
 *.eval
 *.eval.gz
 
@@ -34,3 +35,7 @@ eval_sets/private_holdout.jsonl
 # Generated dataset splits (data/README.md is the only tracked file)
 data/*
 !data/README.md
+
+# Training exports and checkpoints
+training/export/
+training/runs/
