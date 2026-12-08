@@ -67,72 +67,69 @@
   </article>
 </section>
 
-<section class="section">
+<section class="section" aria-labelledby="datasets-heading">
+  <div class="section-head">
+    <div>
+      <p class="eyebrow">Datasets</p>
+      <h2 id="datasets-heading">Dataset details</h2>
+    </div>
+  </div>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Dataset task types">
+    <table class="data-table">
+      <caption class="visually-hidden">Dataset task types, suites, required outputs, and grading</caption>
+      <thead>
+        <tr>
+          <th scope="col">Data task_type</th>
+          <th scope="col">Suite</th>
+          <th scope="col">What the model must produce</th>
+          <th scope="col">How it is graded</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="mono">constrained_generation</span></td>
+          <td>A1: LiveBench instruction_following</td>
+          <td>Free-form text satisfying constraints</td>
+          <td>LiveBench constraint checkers</td>
+        </tr>
+        <tr>
+          <td><span class="mono">structured_generation</span></td>
+          <td>A2: LiveBench data_analysis</td>
+          <td>JSON, table, join mapping</td>
+          <td>Task-specific checkers (cta, tablereformat, tablejoin)</td>
+        </tr>
+        <tr>
+          <td><span class="mono">multiple_choice</span></td>
+          <td>B: MMLU</td>
+          <td><span class="mono">Answer: X</span></td>
+          <td>Format parser + exact letter match</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="section" aria-labelledby="scoring-heading">
   <div class="section-head">
     <div>
       <p class="eyebrow">Evaluation</p>
-      <h2>How it is scored</h2>
+      <h2 id="scoring-heading">How it is scored</h2>
     </div>
-    <p>One submission is served alone on the judging GPU. Decoding is fixed and every failure is recorded.</p>
   </div>
-  <div class="grid two">
-    <article class="card">
-      <h3>Composite score</h3>
-      <div class="formula">E = min(tps / base_tps, 1.25) / 1.25
-score = 100 × (0.60·B + 0.15·F + 0.15·R + 0.10·E)</div>
-      <p class="muted small" style="margin-top:10px">B = LiveBench average, F = format compliance, R = MMLU retention, E = efficiency. The judged set is the 30% holdout: 60 instruction-following, 45 data-analysis, and 30 MMLU items. Without the holdout files, the full source is scored (200 / 150 / 100).</p>
-      <table class="weight-table" aria-label="Effective task weights">
-        <thead><tr><th>Task</th><th>Effective weight</th></tr></thead>
-        <tbody>
-          <tr><td>LiveBench instruction following</td><td>0.30</td></tr>
-          <tr><td>LiveBench data analysis</td><td>0.30</td></tr>
-          <tr><td>MMLU (accuracy + format)</td><td>0.30</td></tr>
-          <tr><td>Inference efficiency</td><td>0.10</td></tr>
-        </tbody>
-      </table>
-      <p class="muted small" style="margin-top:10px">Task types: <span class="mono">constrained_generation</span>, <span class="mono">structured_generation</span>, and <span class="mono">multiple_choice</span>. Suite C is optional; when enabled, the benchmark term becomes <span class="mono">0.40·B + 0.20·Holdout</span>.</p>
-    </article>
-    <article class="card">
-      <h3>Run order</h3>
-      <ol class="steps">
-        <li><strong>Validate</strong> the manifest, path, revision, parameter count, and fingerprint. No GPU needed.</li>
-        <li><strong>Baseline</strong> the untouched base model on the same GPU and boot session.</li>
-        <li><strong>Serve</strong> the submission with vLLM at fixed decoding settings.</li>
-        <li><strong>Run</strong> the scored holdout: 60 instruction-following, 45 data-analysis, and 30 MMLU items.</li>
-        <li><strong>Score</strong> from the recorded metrics and publish the leaderboard.</li>
-      </ol>
-      <div class="callout" style="margin-top:14px">
-        <strong>Suite C.</strong> The generated MMLU holdout is already scored by retention, so Suite C stays disabled unless replaced with a different task set. The baseline and every submission must run with the same holdout files present.
-      </div>
-    </article>
-  </div>
+  <article class="card">
+    <table class="weight-table" aria-label="Effective task weights">
+      <thead><tr><th>Task</th><th>Effective weight</th></tr></thead>
+      <tbody>
+        <tr><td>LiveBench instruction following</td><td>0.30</td></tr>
+        <tr><td>LiveBench data analysis</td><td>0.30</td></tr>
+        <tr><td>MMLU (accuracy + format)</td><td>0.30</td></tr>
+        <tr><td>Inference efficiency</td><td>0.10</td></tr>
+      </tbody>
+    </table>
+  </article>
 </section>
 
-<section class="section">
-  <div class="section-head">
-    <div>
-      <p class="eyebrow">Before the deadline</p>
-      <h2>Run it yourself</h2>
-    </div>
-    <p>The Python harness is the source of truth. The submit page writes the manifest and uploads, runs validation, and the leaderboard imports harness results.</p>
-  </div>
-  <div class="grid two">
-    <article class="card">
-      <h3>Validate, no GPU</h3>
-      <div class="formula">hackathon-eval validate submissions/team_name/submission.yaml</div>
-    </article>
-    <article class="card">
-      <h3>Smoke test on a free T4</h3>
-      <div class="formula">bash colab/setup_colab.sh
-bash colab/run_eval.sh baseline --smoke-test
-bash colab/run_eval.sh run team_name --smoke-test</div>
-      <p class="muted small" style="margin-top:10px">Baseline and team must share the same GPU and session.</p>
-    </article>
-  </div>
-</section>
-
-
-  </main>
+</main>
   <footer>
     <div class="shell">Have fun !!</div>
   </footer>
