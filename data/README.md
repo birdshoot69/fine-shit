@@ -21,10 +21,28 @@ The ratio is in `configs/splits.yaml`. Change `train_ratio` and rerun `make data
 Seventy percent is deliberate: the evaluation pool is small, so a 20% holdout would leave only 90
 records, and a 10% holdout only 45. Thirty percent gives the ranking a usable number of items.
 
+## Task types
+
+The data is not one task type. There are three:
+
+| `category` | `task_type` | Input | Target |
+| --- | --- | --- | --- |
+| `mmlu` | `multiple_choice` | Question plus four choices | `Answer: X` (`response`) |
+| `data_analysis` | `structured_generation` | Table or data prompt | JSON, table or mapping (`reference`) |
+| `instruction_following` | `constrained_generation` | Instruction plus source text | No gold answer; constraints only |
+
+MMLU and `data_analysis` are different tasks and are graded differently. MMLU is a four-way
+multiple-choice question with an exact letter match. `data_analysis` asks for a structured
+transformation, and LiveBench grades it with task-specific deterministic checkers
+(`cta`, `tablereformat`, `tablejoin`). `instruction_following` is free-form generation checked
+against constraints such as word counts, keywords and formats.
+
 ## Layout
 
 ```text
 data/
+  train.parquet                           # flat, 315 rows — fastest to load
+  holdout.parquet                         # flat, 135 rows — private
   train/                                  # public, safe to share
     livebench_instruction_following.jsonl
     livebench_data_analysis.jsonl
@@ -44,6 +62,39 @@ Every record carries `"split": "train"` or `"split": "holdout"`. The loader chec
 file copied into the wrong directory fails instead of silently mixing the partitions.
 
 ## Loading
+
+Three ways, from most convenient to least dependent on the harness.
+
+**Hugging Face, after `make data-push`:**
+
+```python
+from datasets import load_dataset
+
+train = load_dataset("your-org/hackathon-train", split="train")
+holdout = load_dataset("your-org/hackathon-holdout", split="holdout", token=True)
+```
+
+**Local Parquet, no harness import:**
+
+```python
+from datasets import load_dataset
+
+train = load_dataset("parquet", data_files="data/train.parquet", split="train")
+```
+
+**Local JSONL, standard library only:**
+
+```python
+from tools.load_split import load_split
+
+train = load_split("train")
+train_mmlu = load_split("train", category="mmlu")
+```
+
+The Parquet schema is flat and stable. `reference`, `kwargs` and `instruction_id_list` are
+JSON-encoded strings or lists of strings; the JSONL records keep them nested.
+
+**Harness loader:**
 
 ```python
 from hackathon_eval.data import load_split
@@ -96,6 +147,18 @@ If a holdout ids file is absent, the harness falls back to the full source and r
 
 ## Sharing with Hugging Face
 
-Not required. `make data` is deterministic, so each person can regenerate the same train split.
-If you want a Hub dataset, publish `data/train/` as a public dataset and keep `data/holdout/` in a
-separate **private** dataset repository. Never put both in one repository.
+`make data` is deterministic, so each person can regenerate the same split without Hub. If you want
+a Hub dataset, upload the two Parquet files to two repositories:
+
+```bash
+huggingface-cli login   # or export HF_TOKEN=...
+make data-push \
+  TRAIN_REPO=your-org/hackathon-train \
+  HOLDOUT_REPO=your-org/hackathon-holdout
+```
+
+The train repository is public. The holdout repository is private by default; `--public-holdout`
+exists but is not recommended. The upload writes `data/train-00000-of-00001.parquet` and
+`data/holdout-00000-of-00001.parquet`, so HF creates a `train` split and a `holdout` split.
+
+Never upload the holdout to the train repository, and never make the holdout repository public.

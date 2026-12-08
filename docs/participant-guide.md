@@ -36,6 +36,18 @@ and scores the ranking on it; `load_split("holdout")` refuses to load without `a
 Every record carries `"split": "train"` or `"split": "holdout"`, and `make data-verify` fails if an
 id appears in both partitions or a file changed. Do not commit or redistribute the holdout.
 
+`data/train.parquet` and `data/holdout.parquet` hold the same rows in a flat Parquet schema, which is
+what Hugging Face loads fastest:
+
+```python
+from datasets import load_dataset
+train = load_dataset("parquet", data_files="data/train.parquet", split="train")
+```
+
+The data has three task types, not two. `mmlu` is four-way multiple choice; `data_analysis` is
+structured generation graded by task-specific checkers; `instruction_following` is constrained
+free-form generation with no gold answer. The `task_type` column names them.
+
 ## 3. Choose how to publish the model
 
 There are three submission types. In every case you put one `submission.yaml` in

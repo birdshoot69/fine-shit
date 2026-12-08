@@ -81,6 +81,10 @@ but it is marked format-non-compliant and, for MMLU, incorrect.
 | General retention | `cais/mmlu`, subset `all`, split `test`, seed 42 | 100 items |
 | Private holdout (optional) | Organizer JSONL with deterministic verifiers | 20–50 items |
 
+The task types are not the same. MMLU is four-way multiple choice (`Answer: X`). LiveBench
+`data_analysis` is structured generation (JSON, tables, join mappings) graded by task-specific
+checkers. LiveBench `instruction_following` is constrained free-form generation with no gold answer.
+
 ## Data splits
 
 `make data` downloads the sources and writes a deterministic 70/30 train/holdout split:
@@ -92,6 +96,10 @@ but it is marked format-non-compliant and, for MMLU, incorrect.
 
 The seed and ratio are in `configs/splits.yaml`. `make data-verify` recomputes hashes and proves the
 partitions are disjoint. The holdout lives in `data/holdout/`, is gitignored, and is never published.
+
+`make data` also writes flat Parquet: `data/train.parquet` (315 rows) and `data/holdout.parquet`
+(135 rows). Load them with `datasets.load_dataset("parquet", data_files=...)`, or publish them with
+`make data-push TRAIN_REPO=... HOLDOUT_REPO=...` to a public train repo and a private holdout repo.
 
 When the holdout files exist, the harness scores LiveBench and MMLU on the holdout ids and records
 `livebench_scopes` and `retention_scope` in every result. Without them it scores the full source.

@@ -1,7 +1,9 @@
 VENV ?= .venv
 PY := $(VENV)/bin/python
+TRAIN_REPO ?=
+HOLDOUT_REPO ?=
 
-.PHONY: help setup test lint demo data data-verify clean
+.PHONY: help setup test lint demo data data-verify data-push clean
 
 help:
 	@echo 'targets:'
@@ -11,6 +13,7 @@ help:
 	@echo '  demo   run the mocked end-to-end pipeline and print where LEADERBOARD.md landed'
 	@echo '  data   download and write the 70/30 train/holdout split'
 	@echo '  data-verify  recompute hashes and prove the partitions are disjoint'
+	@echo '  data-push    upload Parquet splits to TRAIN_REPO and HOLDOUT_REPO'
 
 setup:
 	uv venv --python 3.11 $(VENV)
@@ -30,6 +33,9 @@ data:
 
 data-verify:
 	$(PY) -m hackathon_eval.data verify
+
+data-push:
+	$(PY) -m hackathon_eval.data push --train-repo "$(TRAIN_REPO)" --holdout-repo "$(HOLDOUT_REPO)"
 
 clean:
 	rm -rf .pytest_cache .ruff_cache

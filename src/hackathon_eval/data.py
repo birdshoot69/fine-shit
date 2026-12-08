@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import random
@@ -140,6 +141,11 @@ def livebench_records(
                 continue
             turns = [str(turn) for turn in (row.get("turns") or [])]
             task = str(row.get("task") or category)
+            task_type = (
+                "constrained_generation"
+                if category == "instruction_following"
+                else "structured_generation"
+            )
             record = {
                 "id": f"livebench:{category}:{row['question_id']}",
                 "split": "unsplit",
@@ -147,6 +153,7 @@ def livebench_records(
                 "source_revision": revision,
                 "source_id": str(row["question_id"]),
                 "category": category,
+                "task_type": task_type,
                 "group": task,
                 "task": task,
                 "prompt": turns[0] if turns else str(row.get("task_prompt") or ""),
@@ -178,6 +185,7 @@ def mmlu_records(
                 "source_revision": revision,
                 "source_id": identifier,
                 "category": "mmlu",
+                "task_type": "multiple_choice",
                 "group": sample.subject or "unknown",
                 "subject": sample.subject,
                 "prompt": build_prompt(sample),
@@ -246,6 +254,56 @@ def write_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> int:
     return count
 
 
+def flatten_record(record: dict[str, Any]) -> dict[str, Any]:
+    """A stable, flat row for Parquet; nested values are JSON-encoded strings."""
+    return {
+        "id": str(record["id"]),
+        "split": str(record["split"]),
+        "source": str(record.get("source") or ""),
+        "source_revision": str(record.get("source_revision") or ""),
+        "source_id": str(record.get("source_id") or ""),
+        "category": str(record.get("category") or ""),
+        "task_type": str(record.get("task_type") or ""),
+        "group": str(record.get("group") or ""),
+        "task": str(record.get("task") or ""),
+        "subject": str(record.get("subject") or ""),
+        "prompt": str(record.get("prompt") or ""),
+        "question": str(record.get("question") or ""),
+        "choices": [str(choice) for choice in (record.get("choices") or [])],
+        "answer": str(record.get("answer") or ""),
+        "response": str(record.get("response") or ""),
+        "reference": (
+            json.dumps(record["reference"], ensure_ascii=False, sort_keys=True)
+            if record.get("reference") is not None
+            else ""
+        ),
+        "turns": [str(turn) for turn in (record.get("turns") or [])],
+        "task_prompt": str(record.get("task_prompt") or ""),
+        "instruction_id_list": [
+            str(item) for item in (record.get("instruction_id_list") or [])
+        ],
+        "kwargs": (
+            json.dumps(record["kwargs"], ensure_ascii=False, sort_keys=True)
+            if record.get("kwargs") is not None
+            else ""
+        ),
+    }
+
+
+def write_parquet(path: Path, records: Sequence[dict[str, Any]]) -> int:
+    """Write one flat Parquet file, the format Hugging Face loads fastest."""
+    try:
+        from datasets import Dataset
+    except ImportError as exc:  # pragma: no cover - depends on the data extra
+        raise DataError(
+            "Parquet output needs the data extra; run: uv pip install -e '.[data]'"
+        ) from exc
+    dataset = Dataset.from_list([flatten_record(record) for record in records])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    dataset.to_parquet(str(path))
+    return dataset.num_rows
+
+
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
@@ -271,6 +329,14 @@ def sha256_file(path: Path) -> str:
 
 def _file_entry(path: Path, count: int) -> dict[str, Any]:
     return {"path": str(path), "sha256": sha256_file(path), "count": count}
+
+
+def parquet_rows(path: Path) -> int | None:
+    try:
+        import pyarrow.parquet as pq
+    except ImportError:  # pragma: no cover - pyarrow ships with the data extra
+        return None
+    return pq.read_metadata(str(path)).num_rows
 
 
 # --------------------------------------------------------------------------- prepare
@@ -300,10 +366,16 @@ def prepare_splits(
         ]
     sources["mmlu"] = mmlu
 
-    manifest_files: dict[str, list[dict[str, Any]]] = {"train": [], "holdout": []}
+    manifest_files: dict[str, list[dict[str, Any]]] = {
+        "train": [],
+        "holdout": [],
+        "parquet": [],
+    }
     counts = {"train": 0, "holdout": 0}
     by_source = {"train": {}, "holdout": {}}
     holdout_ids: dict[str, list[str]] = {}
+    all_train: list[dict[str, Any]] = []
+    all_holdout: list[dict[str, Any]] = []
 
     for name, records in sources.items():
         train, holdout = split_records(
@@ -324,12 +396,21 @@ def prepare_splits(
         by_source["train"][name] = train_count
         by_source["holdout"][name] = holdout_count
         holdout_ids[name] = [record["id"] for record in holdout]
+        all_train.extend(train)
+        all_holdout.extend(holdout)
 
         if name.startswith("livebench_"):
             category = name.removeprefix("livebench_")
             holdout_ids[f"livebench_ids_{category}"] = [
                 record["source_id"] for record in holdout
             ]
+
+    train_parquet = output / "train.parquet"
+    holdout_parquet = output / "holdout.parquet"
+    manifest_files["parquet"] = [
+        _file_entry(train_parquet, write_parquet(train_parquet, all_train)),
+        _file_entry(holdout_parquet, write_parquet(holdout_parquet, all_holdout)),
+    ]
 
     mmlu_holdout = read_jsonl(holdout_dir / "mmlu.jsonl")
     eval_items = []
@@ -342,6 +423,7 @@ def prepare_splits(
                 "verifier": "multiple_choice",
                 "expected": record["answer"],
                 "category": "mmlu",
+                "task_type": "multiple_choice",
             }
         )
     eval_path = holdout_dir / HOLDOUT_EVAL_FILENAME
@@ -369,6 +451,7 @@ def prepare_splits(
         },
         "files": {
             "holdout": manifest_files["holdout"],
+            "parquet": [manifest_files["parquet"][1]],
             "eval": _file_entry(eval_path, eval_count),
             "livebench_ids": str(livebench_ids_path),
             "mmlu_ids": str(mmlu_ids_path),
@@ -464,6 +547,19 @@ def verify_splits(output_dir: Path | str = DEFAULT_DATA_DIR) -> dict[str, Any]:
             if count != entry["count"]:
                 raise DataError(f"{path} holds {count} records, manifest says {entry['count']}")
 
+    expected_rows = {"train.parquet": len(train), "holdout.parquet": len(holdout)}
+    for entry in manifest.get("files", {}).get("parquet", []):
+        path = Path(entry["path"])
+        if not path.is_file():
+            raise DataError(f"{path} is missing")
+        if sha256_file(path) != entry["sha256"]:
+            raise DataError(f"{path} changed since the split was written")
+        rows = parquet_rows(path)
+        if rows is not None and rows != entry["count"]:
+            raise DataError(f"{path} holds {rows} rows, manifest says {entry['count']}")
+        if path.name in expected_rows and rows != expected_rows[path.name]:
+            raise DataError(f"{path} does not match the JSONL partition")
+
     train_ids = {record["id"] for record in train}
     holdout_ids = {record["id"] for record in holdout}
     overlap = sorted(train_ids & holdout_ids)
@@ -533,6 +629,116 @@ def load_split(
     return records
 
 
+# --------------------------------------------------------------------------- Hugging Face
+
+
+def _card(name: str, split: str, count: int, manifest: dict[str, Any]) -> str:
+    sources = "\n".join(
+        f"- `{source}` at `{meta.get('revision') or 'unpinned'}`"
+        for source, meta in sorted(manifest.get("sources", {}).items())
+    )
+    return f"""---
+pretty_name: {name}
+task_categories:
+- text-generation
+---
+
+# {name}
+
+The `{split}` partition of the Sub-1B LLM Fine-Tuning Hackathon data: {count} rows.
+
+Generated with seed `{manifest.get('seed')}` from:
+
+{sources}
+
+The Parquet schema is flat. `reference`, `kwargs` and `instruction_id_list` follow the record
+schema in the hackathon repository; `reference` and `kwargs` are JSON-encoded strings. Check the
+upstream dataset licenses before redistributing.
+
+Do not train on a holdout repository.
+"""
+
+
+def push_to_hub(
+    *,
+    output_dir: Path | str = DEFAULT_DATA_DIR,
+    train_repo: str,
+    holdout_repo: str,
+    private_holdout: bool = True,
+    token: str | None = None,
+) -> dict[str, Any]:
+    """Upload the two Parquet files to separate Hub repositories, train public, holdout private."""
+    if not train_repo.strip() or not holdout_repo.strip():
+        raise DataError("--train-repo and --holdout-repo are required")
+    if train_repo.strip() == holdout_repo.strip():
+        raise DataError("train and holdout must be different repositories")
+    output = Path(output_dir)
+    train_path = output / "train.parquet"
+    holdout_path = output / "holdout.parquet"
+    manifest_path = output / "split_manifest.json"
+    for path in (train_path, holdout_path, manifest_path):
+        if not path.is_file():
+            raise DataError(f"{path} is missing; run `prepare` first")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    counts = manifest["counts"]
+
+    try:
+        from huggingface_hub import HfApi
+    except ImportError as exc:  # pragma: no cover - a core dependency
+        raise DataError("huggingface_hub is not installed") from exc
+
+    api = HfApi(token=token)
+    api.create_repo(repo_id=train_repo, repo_type="dataset", private=False, exist_ok=True)
+    api.upload_file(
+        path_or_fileobj=str(train_path),
+        path_in_repo="data/train-00000-of-00001.parquet",
+        repo_id=train_repo,
+        repo_type="dataset",
+    )
+    api.upload_file(
+        path_or_fileobj=io.BytesIO(
+            _card(train_repo, "train", counts["train"], manifest).encode("utf-8")
+        ),
+        path_in_repo="README.md",
+        repo_id=train_repo,
+        repo_type="dataset",
+    )
+
+    if private_holdout:
+        try:
+            existing = api.dataset_info(holdout_repo)
+        except Exception:  # noqa: BLE001 - missing repo or no access; create_repo handles it
+            existing = None
+        if existing is not None and not getattr(existing, "private", True):
+            raise DataError(
+                f"{holdout_repo} already exists and is public; refusing to upload the holdout"
+            )
+    api.create_repo(
+        repo_id=holdout_repo, repo_type="dataset", private=private_holdout, exist_ok=True
+    )
+    api.upload_file(
+        path_or_fileobj=str(holdout_path),
+        path_in_repo="data/holdout-00000-of-00001.parquet",
+        repo_id=holdout_repo,
+        repo_type="dataset",
+    )
+    api.upload_file(
+        path_or_fileobj=io.BytesIO(
+            _card(holdout_repo, "holdout", counts["holdout"], manifest).encode("utf-8")
+        ),
+        path_in_repo="README.md",
+        repo_id=holdout_repo,
+        repo_type="dataset",
+    )
+    return {
+        "train_repo": train_repo,
+        "holdout_repo": holdout_repo,
+        "private_holdout": private_holdout,
+        "train_rows": counts["train"],
+        "holdout_rows": counts["holdout"],
+    }
+
+
 # --------------------------------------------------------------------------- CLI
 
 
@@ -562,6 +768,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         command = subparsers.add_parser(name, help=help_text)
         command.add_argument("--output", type=Path, default=DEFAULT_DATA_DIR)
 
+    push = subparsers.add_parser("push", help="upload the Parquet splits to the Hugging Face Hub")
+    push.add_argument("--output", type=Path, default=DEFAULT_DATA_DIR)
+    push.add_argument("--train-repo", required=True, help="public dataset repo for train.parquet")
+    push.add_argument(
+        "--holdout-repo", required=True, help="separate dataset repo for holdout.parquet"
+    )
+    push.add_argument(
+        "--public-holdout",
+        action="store_true",
+        help="make the holdout repository public (not recommended)",
+    )
+
     args = parser.parse_args(argv)
     try:
         if args.command == "prepare":
@@ -570,6 +788,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             prepare_splits(config, settings, output_dir=args.output)
             print(f"wrote {args.output}/split_manifest.json")
             _print_summary(verify_splits(args.output))
+            return 0
+        if args.command == "push":
+            info = push_to_hub(
+                output_dir=args.output,
+                train_repo=args.train_repo,
+                holdout_repo=args.holdout_repo,
+                private_holdout=not args.public_holdout,
+            )
+            print(
+                f"train   https://huggingface.co/datasets/{info['train_repo']} "
+                f"({info['train_rows']} rows, public)"
+            )
+            print(
+                f"holdout https://huggingface.co/datasets/{info['holdout_repo']} "
+                f"({info['holdout_rows']} rows, private={info['private_holdout']})"
+            )
+            print("load with:")
+            print(f'  load_dataset("{info["train_repo"]}", split="train")')
+            print(
+                f'  load_dataset("{info["holdout_repo"]}", split="holdout", token=True)'
+            )
             return 0
         summary = verify_splits(args.output)
         _print_summary(summary)
