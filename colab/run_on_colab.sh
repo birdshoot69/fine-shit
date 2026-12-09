@@ -55,11 +55,13 @@ for key in HF_TOKEN DATA_TAG; do
   fi
 done
 DISPLAY_ENV_FLAGS=()
-for flag in "${ENV_FLAGS[@]}"; do
-  case "$flag" in
-    "HF_TOKEN="*) DISPLAY_ENV_FLAGS+=("--env HF_TOKEN=<redacted>") ;;
-    *) DISPLAY_ENV_FLAGS+=("$flag") ;;
-  esac
+for key in HF_TOKEN DATA_TAG; do
+  if [ -n "${!key:-}" ]; then
+    case "$key" in
+      HF_TOKEN) DISPLAY_ENV_FLAGS+=("--env HF_TOKEN=<redacted>") ;;
+      *) DISPLAY_ENV_FLAGS+=("--env $key=${!key}") ;;
+    esac
+  fi
 done
 
 if [ "${DRY_RUN:-0}" = "1" ]; then
