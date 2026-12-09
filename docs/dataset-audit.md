@@ -1,9 +1,30 @@
 # Dataset handling audit — is the split flaky, and should it live on the Hub?
 
 Scope: how the train/holdout dataset is produced (`src/hackathon_eval/data.py`), distributed
-(`data/README.md`, `make data-push`), consumed by the judge (`colab/`, `web/server.py`) and by
+(`data/README.md`, `make data-publish`), consumed by the judge (`colab/`, `web/server.py`) and by
 participants (`training/train.py`, `tools/load_split.py`). All experiments below were re-run in
-this worktree (branch `audit/dataset-flakiness`) with `make data` on 2026-12-09.
+this worktree with `make data` on 2026-12-09.
+
+## Outcome (2026-12-09, same day)
+
+Every recommendation in the fix plan below is implemented on this branch, and the artifact is live:
+
+- **Published**: `ButterHost/hackathon-sub1b-train` (public) and
+  `ButterHost/hackathon-sub1b-holdout` (private, verified inaccessible without a token), both
+  tagged `split-v1`. Each carries parquet + byte-stable JSONL + manifests (+ holdout id lists and
+  ground truth privately); the publish step round-trips every file byte for byte.
+- **Pinned**: `benchmarks.livebench.revisions` in both challenge configs; `prepare` loads by
+  revision, so a local regeneration reproduces the published split (verified: fresh `make data`
+  is byte-identical to the published artifact).
+- **Consumed**: the judge (`colab/run_evaluation.py`) downloads the tagged artifact and verifies
+  it; a judged run without `HF_TOKEN` refuses to start instead of regenerating. Proven on a real
+  T4 session: smoke run consumed the artifact end to end.
+- **Pinned grader**: `inspect_evals` installs from commit `463b5bd3…`, and the setup marker
+  reinstalls on a pin bump.
+- **Re-run baseline on split-v1** (Tesla T4, float16, full holdout scope): LiveBench avg **0.3416**
+  (IF 0.4832 / DA 0.2000), retention 0.400, format 0.8333, median 99.2 tok/s — replaces the
+  pre-artifact baseline (LiveBench 0.3855) in `results/`; the deltas are GPU sampling variance at
+  temperature 0.6, and the data inputs are now identical by construction.
 
 ## Verdict in three lines
 

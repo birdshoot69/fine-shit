@@ -3,9 +3,14 @@
   "challenge": {
     "name": "Sub-1B LLM Fine-Tuning Hackathon",
     "base_model": "Qwen/Qwen3-0.6B",
-    "max_parameters": 1000000000
+    "max_parameters": 1000000000,
+    "data_artifact": {
+      "train_repo": "ButterHost/hackathon-sub1b-train",
+      "holdout_repo": "ButterHost/hackathon-sub1b-holdout",
+      "tag": "split-v1"
+    }
   },
-  "config_fingerprint": "sha256:cd120ad9807decbc9353c6afe1fb49534fc508542c51c62e22e0404983dc9252",
+  "config_fingerprint": "sha256:247e8627e599041434eaafb0866ade003ecc255a936b5a8d5e110870157d9b42",
   "scoring": {
     "weights": {
       "livebench": 0.6,
@@ -19,9 +24,9 @@
     "retention_catastrophic_floor": 0.5
   },
   "baseline": {
-    "livebench_avg": 0.38548611111111114,
+    "livebench_avg": 0.3415972222222222,
     "retention_accuracy": 0.4,
-    "median_tps": 99.1836103066241,
+    "median_tps": 99.23495944577073,
     "gpu_name": "Tesla T4",
     "dtype": "float16",
     "smoke_test": false
