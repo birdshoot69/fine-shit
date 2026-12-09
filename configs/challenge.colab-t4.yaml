@@ -9,7 +9,10 @@
 #   vllm.gpu_memory_utilization: 0.90   (was 0.85)
 challenge:
   name: "Sub-1B LLM Fine-Tuning Hackathon"
-  base_model: "Qwen/Qwen3-0.6B"          # Fixed; no other base model is accepted
+  base_model: "Qwen/Qwen3-0.6B"          # Baseline anchor: the untouched instruct model
+  allowed_base_models:                   # A submission may be a fine-tune of any of these
+    - "Qwen/Qwen3-0.6B"                  #   the instruct model, which is also the baseline anchor
+    - "Qwen/Qwen3-0.6B-Base"             #   the pre-trained base model
   base_model_type: "qwen3"
   base_architectures: ["Qwen3ForCausalLM"]
   max_parameters: 1000000000             # Hard ceiling: strictly under 1B total parameters

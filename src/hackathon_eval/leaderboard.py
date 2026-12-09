@@ -286,6 +286,11 @@ def render_markdown(
         holdout = f"enabled, weight {config.scoring.private_holdout_weight:g}"
     lines.append(f"- Private holdout: {holdout}")
     lines.append(
+        "- Accepted base models: "
+        + ", ".join(f"`{ref}`" for ref in config.challenge.allowed_base_model_refs)
+        + f" (baseline anchor `{config.challenge.base_model}`)"
+    )
+    lines.append(
         f"- Efficiency cap ratio {config.scoring.efficiency_cap_ratio:g} · catastrophic-forgetting "
         f"floor {config.scoring.retention_catastrophic_floor:g}"
     )
@@ -325,6 +330,7 @@ def render_summary(
         "challenge": {
             "name": config.challenge.name,
             "base_model": config.challenge.base_model,
+            "allowed_base_models": list(config.challenge.allowed_base_model_refs),
             "max_parameters": config.challenge.max_parameters,
         },
         "config_fingerprint": config.fingerprint(),

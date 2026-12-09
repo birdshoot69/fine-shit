@@ -1,6 +1,6 @@
 # Hackathon Evaluation & Scoring Harness — Specification
 
-> **Contamination reality check:** Public LiveBench datasets on Hugging Face (`huggingface.co/datasets/livebench/`) hold questions uploaded through April 7, 2025 (reflecting the `2024-11-25` public release), while newer releases remain held back from public Hugging Face mirrors. Querying `instruction_following` (200 items) and `data_analysis` (150 items) at post-April 2025 dates still runs cleanly, but it evaluates those active `2024-11-25` rows. The base model is fixed to `Qwen/Qwen3-0.6B`; it is not swappable. The generated 70/30 train/holdout split and the optional **Private Holdout Suite** hook are the contamination mitigations.
+> **Contamination reality check:** Public LiveBench datasets on Hugging Face (`huggingface.co/datasets/livebench/`) hold questions uploaded through April 7, 2025 (reflecting the `2024-11-25` public release), while newer releases remain held back from public Hugging Face mirrors. Querying `instruction_following` (200 items) and `data_analysis` (150 items) at post-April 2025 dates still runs cleanly, but it evaluates those active `2024-11-25` rows. The accepted fine-tune sources are fixed to `Qwen/Qwen3-0.6B` and `Qwen/Qwen3-0.6B-Base` (`challenge.allowed_base_models`); the baseline anchor stays the untouched instruct model `Qwen/Qwen3-0.6B` (`challenge.base_model`). The generated 70/30 train/holdout split and the optional **Private Holdout Suite** hook are the contamination mitigations.
 
 ## 1. Objective & Scope
 
@@ -69,7 +69,10 @@ fine-shit/
 ```yaml
 challenge:
   name: "Sub-1B LLM Fine-Tuning Hackathon"
-  base_model: "Qwen/Qwen3-0.6B"          # Fixed; no other base model is accepted
+  base_model: "Qwen/Qwen3-0.6B"          # Baseline anchor: the untouched instruct model
+  allowed_base_models:                   # A submission may be a fine-tune of any of these
+    - "Qwen/Qwen3-0.6B"                  #   the instruct model, which is also the baseline anchor
+    - "Qwen/Qwen3-0.6B-Base"             #   the pre-trained base model
   base_model_type: "qwen3"
   base_architectures: ["Qwen3ForCausalLM"]
   max_parameters: 1000000000             # Hard ceiling: strictly under 1B total parameters
@@ -155,7 +158,7 @@ Before spinning up `vLLM`, every submission must pass all checks. Any failure wr
 2. **Fixed Model, No Untrusted Code:** Inspect `config.json` and fail if `auto_map` exists or requires `trust_remote_code=True`; fail if `quantization_config` is present (full-precision safetensors only); fail if `model_type` or `architectures` do not match `challenge.base_model_type` / `challenge.base_architectures`.
 3. **Parameter Count Audit (Anti-Cheat):**
 * For `merged_hf` / `local_weights`: Read tensor shapes directly from `*.safetensors` headers (using `safetensors.safe_open(..., framework="pt")` metadata without loading full weights into GPU RAM) and sum total parameter count. Reject if `total_params >= challenge.max_parameters`.
-* For `lora_adapter`: Parse `adapter_config.json`, verify `base_model_name_or_path` matches `challenge.base_model` (or local canonical base path), verify adapter weights exist, and verify `base_params + adapter_params < challenge.max_parameters`.
+* For `lora_adapter`: Parse `adapter_config.json`, verify `base_model_name_or_path` names one of `challenge.allowed_base_models`, verify adapter weights exist, and verify `base_params + adapter_params < challenge.max_parameters` using the parameter count of the base the adapter names.
 
 4. **System Prompt Cap:** If `system_prompt` is provided, enforce length at or below 512 characters so participants cannot stuff benchmark answers or giant few-shot guides into the prompt.
 5. **Immutable Fingerprint:** Compute a deterministic SHA-256 digest over `submission.yaml` + `config.json` (or `adapter_config.json`) + sorted safetensors filenames and sizes, and store it in `result.json`.
@@ -166,7 +169,7 @@ Manages clean, sequential GPU execution for each submission:
 
 * **Launch Command:**
 * Merged/Local: `vllm serve <resolved_path> --host 127.0.0.1 --port 8000 --served-model-name <team_id> --max-model-len 8192 --gpu-memory-utilization 0.85 --dtype bfloat16`
-* LoRA Adapter: `vllm serve <base_model> --enable-lora --lora-modules <team_id>=<adapter_path> --max-lora-rank 128 ...`
+* LoRA Adapter: `vllm serve <adapter's named base> --enable-lora --lora-modules <team_id>=<adapter_path> --max-lora-rank 128 ...`
 
 * **Readiness Probe:** Poll `GET /health` and `GET /v1/models` every 2 seconds until `<team_id>` appears in the served model list or `startup_timeout_sec` expires.
 * **Logs:** Redirect `stdout` and `stderr` to `results/runs/<team_id>/vllm.log`.
@@ -235,7 +238,7 @@ Implement at least three deterministic verifiers (`exact_match`, `json_keys`, `r
 
 ## 5. Exact Scoring Formula & Leaderboard Rules (`scoring.py`)
 
-Run the untouched base model first (`hackathon-eval baseline`) to produce `results/baseline.json`, which locks `base_livebench_avg`, `base_retention_acc`, and `base_median_tps` on the exact judging hardware.
+Run the untouched baseline anchor first (`hackathon-eval baseline`) to produce `results/baseline.json`, which locks `base_livebench_avg`, `base_retention_acc`, and `base_median_tps` on the exact judging hardware. The anchor is always the instruct model `challenge.base_model`, whichever accepted base a submission fine-tuned; efficiency and the forgetting flag compare every submission against that single anchor.
 
 ### Composite Score (0–100 Scale)
 

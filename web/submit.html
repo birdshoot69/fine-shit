@@ -90,7 +90,7 @@
             <ui-segmented-control-item value="complete">Complete weights</ui-segmented-control-item>
             <ui-segmented-control-item value="lora">LoRA weights</ui-segmented-control-item>
           </ui-segmented-control>
-          <ui-field-description>Complete weights are a merged Qwen3 model. LoRA weights are a PEFT adapter on Qwen/Qwen3-0.6B.</ui-field-description>
+          <ui-field-description>Complete weights are a merged Qwen3 model. LoRA weights are a PEFT adapter on Qwen/Qwen3-0.6B or Qwen/Qwen3-0.6B-Base.</ui-field-description>
         </ui-field>
       </div>
 
@@ -167,7 +167,7 @@
         <li>Total parameters are strictly under 1B.</li>
         <li>Hub links must include a commit SHA.</li>
         <li>No <span class="mono">quantization_config</span>, <span class="mono">auto_map</span>, or remote code.</li>
-        <li>PEFT LoRA adapters must name <span class="mono">Qwen/Qwen3-0.6B</span> as the base model.</li>
+        <li>PEFT LoRA adapters must name <span class="mono">Qwen/Qwen3-0.6B</span> or <span class="mono">Qwen/Qwen3-0.6B-Base</span> as the base model.</li>
         <li>System prompt is at most 512 characters.</li>
       </ul>
       <div class="callout" style="margin-top:14px">

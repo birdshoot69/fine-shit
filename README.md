@@ -7,13 +7,16 @@ scored programmatically, and ranked on a single leaderboard. No LLM judge is use
 
 | | |
 | --- | --- |
-| Base model (fixed) | `Qwen/Qwen3-0.6B` |
+| Accepted base models | `Qwen/Qwen3-0.6B` and `Qwen/Qwen3-0.6B-Base` |
+| Baseline anchor | `Qwen/Qwen3-0.6B` (the instruct model; speed, retention and forgetting are measured against it) |
 | Parameter limit | strictly under 1B total parameters (base + adapter for a LoRA) |
 | Accepted weight formats | merged Hugging Face checkpoint (`config.json` + `*.safetensors`; local uploads also need `tokenizer_config.json` + `tokenizer.json`) or a PEFT LoRA adapter (`adapter_config.json` + `adapter_model*.safetensors`) |
 | Not accepted | any other base model, quantized weights, GGUF, ONNX, or a repository that requires `trust_remote_code` |
 
-The base model is chosen by the organizer and is not negotiable: every submission must be a
-fine-tune of `Qwen/Qwen3-0.6B`. The harness never executes participant code.
+The accepted fine-tune sources are chosen by the organizer and are not negotiable: every submission
+must be a fine-tune of `Qwen/Qwen3-0.6B` or `Qwen/Qwen3-0.6B-Base` (`challenge.allowed_base_models`
+in `configs/challenge.yaml`). The baseline anchor stays the untouched instruct model
+`Qwen/Qwen3-0.6B`. The harness never executes participant code.
 
 ## Datasets
 

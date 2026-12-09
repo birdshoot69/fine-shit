@@ -27,6 +27,7 @@ from .config import (
     SubmissionType,
     format_validation_error,
     load_submission,
+    normalise_model_ref,
 )
 from .scoring import CheckOutcome, failed_result_payload, write_json
 
@@ -213,10 +214,6 @@ def _safetensors_in(model_dir: Path) -> list[Path]:
 
 def _adapter_weights_in(model_dir: Path) -> list[Path]:
     return sorted(model_dir.glob("adapter_model*.safetensors"))
-
-
-def _normalise_ref(value: str) -> str:
-    return value.strip().rstrip("/")
 
 
 def _is_blank(value: str | None) -> bool:
@@ -476,10 +473,11 @@ def _check_parameters_adapter(
     source: ModelSource,
     challenge: ChallengeConfig,
     remote: RemoteSource,
-) -> tuple[CheckOutcome, Evidence]:
+) -> tuple[CheckOutcome, Evidence, str | None]:
+    """Audit base + adapter parameters; the adapter's accepted base ref comes back third."""
     evidence = Evidence()
     limit = challenge.challenge.max_parameters
-    expected_base = _normalise_ref(challenge.challenge.base_model)
+    allowed = challenge.challenge.allowed_base_model_refs
 
     if source.kind == "local":
         assert source.path is not None
@@ -492,6 +490,7 @@ def _check_parameters_adapter(
                     f"{adapter_config_path} does not exist",
                 ),
                 evidence,
+                None,
             )
         raw = adapter_config_path.read_bytes()
         evidence.config_filename, evidence.config_bytes = "adapter_config.json", raw
@@ -505,6 +504,7 @@ def _check_parameters_adapter(
                     f"{adapter_config_path}: {exc}",
                 ),
                 evidence,
+                None,
             )
         files = _adapter_weights_in(source.path)
         evidence.tensors = [(file.name, file.stat().st_size) for file in files]
@@ -516,6 +516,7 @@ def _check_parameters_adapter(
                     f"no adapter_model*.safetensors in {source.path}",
                 ),
                 evidence,
+                None,
             )
         try:
             adapter_params = sum_safetensors_parameters(files)
@@ -525,6 +526,7 @@ def _check_parameters_adapter(
                     CHECK_PARAMETERS, Reason.SAFETENSORS_UNREADABLE.value, str(exc)
                 ),
                 evidence,
+                None,
             )
     else:
         assert source.repo is not None
@@ -538,6 +540,7 @@ def _check_parameters_adapter(
             return (
                 CheckOutcome.failed(CHECK_PARAMETERS, Reason.REMOTE_FETCH_FAILED.value, str(exc)),
                 evidence,
+                None,
             )
         evidence.config_filename, evidence.config_bytes = "adapter_config.json", raw
         evidence.tensors = [
@@ -553,6 +556,7 @@ def _check_parameters_adapter(
                     CHECK_PARAMETERS, Reason.CONFIG_UNREADABLE.value, f"{source.repo}: {exc}"
                 ),
                 evidence,
+                None,
             )
         if adapter_params is None:
             return (
@@ -562,39 +566,44 @@ def _check_parameters_adapter(
                     f"{source.repo}@{source.revision} publishes no safetensors parameter metadata",
                 ),
                 evidence,
+                None,
             )
 
     base_ref = adapter_config.get("base_model_name_or_path")
-    if _is_blank(base_ref) or _normalise_ref(str(base_ref)) != expected_base:
+    adapter_base = None if _is_blank(base_ref) else normalise_model_ref(str(base_ref))
+    if adapter_base is None or adapter_base not in allowed:
         return (
             CheckOutcome.failed(
                 CHECK_PARAMETERS,
                 Reason.BASE_MODEL_MISMATCH.value,
-                f"adapter base_model_name_or_path={base_ref!r} does not match challenge.base_model="
-                f"{challenge.challenge.base_model!r}",
+                f"adapter base_model_name_or_path={base_ref!r} does not name an accepted base "
+                f"model ({', '.join(allowed)})",
             ),
             evidence,
+            None,
         )
 
     try:
-        base_params = remote.total_parameters(challenge.challenge.base_model, None)
+        base_params = remote.total_parameters(adapter_base, None)
     except RemoteError as exc:
         return (
             CheckOutcome.failed(CHECK_PARAMETERS, Reason.REMOTE_FETCH_FAILED.value, str(exc)),
             evidence,
+            None,
         )
     if base_params is None:
         return (
             CheckOutcome.failed(
                 CHECK_PARAMETERS,
                 Reason.PARAMETER_COUNT_UNKNOWN.value,
-                f"no published parameter count for the base model {challenge.challenge.base_model}",
+                f"no published parameter count for the base model {adapter_base}",
             ),
             evidence,
+            None,
         )
     total = base_params + int(adapter_params)
     if total >= limit:
-        return _limit_failure(total, limit), evidence
+        return _limit_failure(total, limit), evidence, None
     return (
         CheckOutcome.ok(
             CHECK_PARAMETERS,
@@ -602,6 +611,7 @@ def _check_parameters_adapter(
             f"parameters < {limit:,}",
         ),
         evidence,
+        adapter_base,
     )
 
 
@@ -676,8 +686,9 @@ def validate(
     evidence.merge(untrusted_evidence)
     checks.append(untrusted_outcome)
 
+    adapter_base: str | None = None
     if manifest.submission_type is SubmissionType.lora_adapter:
-        parameters_outcome, parameter_evidence = _check_parameters_adapter(
+        parameters_outcome, parameter_evidence, adapter_base = _check_parameters_adapter(
             manifest, source, challenge, remote
         )
     else:
@@ -708,7 +719,8 @@ def validate(
     adapter_ref = None
     if manifest.submission_type is SubmissionType.lora_adapter:
         adapter_ref = source.ref
-        model_ref = challenge.challenge.base_model
+        # vLLM must serve the base the adapter was trained against, not just the anchor.
+        model_ref = adapter_base or challenge.challenge.base_model
     else:
         model_ref = source.ref
     return ValidationResult(
