@@ -229,12 +229,15 @@ def test_check_clears_a_stale_validation_failure(server, monkeypatch):
     monkeypatch.setattr(
         server, "job_command", lambda action, team_id: [sys.executable, "-c", "pass"]
     )
+    started = []
+    monkeypatch.setattr(server, "start_colab_submission", lambda team_id: started.append(team_id))
 
     server.run_job(team)
 
     assert not result_path.exists()
     assert server.read_result(team) is None
     assert server.read_submission(team)["status"] == "VALIDATED"
+    assert started == [team]
     board = server.leaderboard_payload()
     assert [row["team_id"] for row in board["pending"]] == [team]
     assert board["failed"] == []
@@ -295,31 +298,21 @@ def test_start_job_refuses_a_submission_that_does_not_exist(server):
     assert "missing" not in server._jobs
 
 
-def test_colab_preflight_reports_a_missing_cli(server, monkeypatch):
+def test_colab_available_reports_a_missing_cli(server, monkeypatch):
     monkeypatch.setattr(server.shutil, "which", lambda name: None)
-    assert "Colab CLI" in server.colab_preflight_error()
+    assert "Colab CLI" in server.colab_available_error()
 
 
-def test_colab_preflight_requires_a_tracked_submission(server, monkeypatch):
-    (server.SUBMISSIONS_DIR / "team_test").mkdir(parents=True)
-    (server.SUBMISSIONS_DIR / "team_test" / "submission.yaml").write_text(
-        "display_name: Team\n", encoding="utf-8"
-    )
+def test_colab_available_rejects_uncommitted_server_code(server, monkeypatch):
     monkeypatch.setattr(server.shutil, "which", lambda name: "/usr/bin/colab")
-
-    def fake_git(*arguments):
-        if arguments[:2] == ("rev-parse", "HEAD"):
-            return subprocess.CompletedProcess(arguments, 0, "abc123\n", "")
-        if arguments[:3] == ("branch", "-r", "--contains"):
-            return subprocess.CompletedProcess(arguments, 0, "  origin/main\n", "")
-        if arguments[:3] == ("status", "--porcelain", "--untracked-files=no"):
-            return subprocess.CompletedProcess(arguments, 0, "", "")
-        if arguments[:2] == ("ls-files", "--error-unmatch"):
-            return subprocess.CompletedProcess(arguments, 1, "", "not tracked")
-        raise AssertionError(arguments)
-
-    monkeypatch.setattr(server, "_git", fake_git)
-    assert "not tracked" in server.colab_preflight_error()
+    monkeypatch.setattr(
+        server,
+        "_git",
+        lambda *arguments, env=None: subprocess.CompletedProcess(
+            arguments, 0, " M web/server.py\n", ""
+        ),
+    )
+    assert "commit server code" in server.colab_available_error()
 
 
 def test_static_server_never_serves_web_data(server, tmp_path, monkeypatch):

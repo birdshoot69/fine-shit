@@ -229,7 +229,7 @@ downloads the results archive. See [docs/judging-day.md](docs/judging-day.md).
 
 `make web` serves the submission and leaderboard UI at `http://127.0.0.1:8080`. It writes
 `submissions/<team>/submission.yaml`, runs the CPU-only validator, and imports
-`results/runs/*/result.json` into the leaderboard. **Evaluation is Colab-only**: commit and push the
-submissions, then use **Run Colab evaluation**, which dispatches the full T4 baseline and batch and
-imports the downloaded artifacts. The local server never runs vLLM. See
-[web/README.md](web/README.md).
+`results/runs/*/result.json` into the leaderboard. **Evaluation is Colab-only and automatic**: when
+validation passes, the backend syncs that submission to a temporary git ref, runs the full T4
+baseline + submission pipeline, and displays the result directly on the leaderboard. The local server
+never runs vLLM. See [web/README.md](web/README.md).

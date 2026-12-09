@@ -51,6 +51,7 @@ function normalize(payload) {
     holdout: metrics.holdout_accuracy,
     dtype: payload.dtype,
     fingerprint: payload.fingerprint,
+    baselineMetrics: scoring.baseline || {},
     flags: Array.isArray(payload.flags) ? payload.flags : [],
   };
 }
@@ -84,6 +85,9 @@ function metricDetails(row) {
     <span>Mean completion tokens</span><span>${row.meanTokens == null ? "n/a" : formatNumber(row.meanTokens, 1)}</span>
     <span>Peak VRAM</span><span>${row.peak == null ? "n/a" : `${row.peak} MB`}</span>
     <span>Dtype</span><span>${escapeHtml(row.dtype || "unknown")}</span>
+    <span>Baseline LiveBench</span><span>${formatNumber(row.baselineMetrics.livebench_avg, 4)}</span>
+    <span>Baseline retention</span><span>${formatPct(row.baselineMetrics.retention_accuracy)}</span>
+    <span>Baseline TPS</span><span>${formatNumber(row.baselineMetrics.median_tps, 1)}</span>
     <span>Fingerprint</span><span class="mono">${escapeHtml(row.fingerprint || "n/a")}</span>
     ${holdout}
   </div></details>`;
@@ -196,7 +200,7 @@ function renderStats(data) {
 function renderBaseline(data) {
   const baseline = data.baseline;
   if (!baseline) {
-    dataNote.innerHTML = 'No <span class="mono">results/baseline.json</span> yet. Evaluation needs a baseline on the judging GPU.';
+    dataNote.innerHTML = 'No <span class="mono">results/baseline.json</span> yet. The next Colab evaluation will measure one.';
     return;
   }
   const metrics = baseline.metrics || {};
@@ -234,7 +238,8 @@ function renderBaseline(data) {
     .filter(Boolean)
     .join(" · ");
   dataNote.innerHTML = `Baseline: <span class="mono">${escapeHtml(baseline.base_model || "base model")}</span> on ${escapeHtml(hardware.gpu_name || "unknown GPU")}, ${escapeHtml(baseline.dtype || "unknown dtype")} — LiveBench ${formatNumber(metrics.livebench_avg, 4)} (${escapeHtml(scope)}), retention ${formatPct(metrics.retention_accuracy)}, ${formatNumber(metrics.median_tps, 1)} tok/s${escapeHtml(smoke)}.` +
-    `<br><span class="small muted">${details}</span>`;
+    `<br><span class="small muted">${details}</span>` +
+    '<br><span class="small muted">Each submission is scored against the baseline measured in its own Colab run; this note shows the latest run.</span>';
 }
 
 function populateTechniques(rows) {
@@ -312,28 +317,6 @@ async function handleAction(event) {
 
 queueBody.addEventListener("click", handleAction);
 body.addEventListener("click", handleAction);
-
-const runColabButton = document.getElementById("run-colab");
-runColabButton?.addEventListener("click", async () => {
-  runColabButton.disabled = true;
-  try {
-    const response = await api.post("/api/colab/evaluate");
-    if (response?.status === "BUSY") {
-      toast.info("A Colab evaluation is already running");
-    } else {
-      toast.success("Colab evaluation started", {
-        description: "The T4 baseline and batch are running on Colab.",
-      });
-    }
-    await load();
-  } catch (error) {
-    toast.error("Could not start Colab evaluation", {
-      description: error.message || String(error),
-    });
-  } finally {
-    runColabButton.disabled = false;
-  }
-});
 
 search.addEventListener("input", renderScored);
 techniqueFilter.addEventListener("valuechange", (event) => {

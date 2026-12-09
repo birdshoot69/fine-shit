@@ -3,9 +3,10 @@
 A three-page static UI plus a small Python backend. No build step.
 
 The local backend accepts submissions, runs the CPU-only validator, stores results, and serves the
-leaderboard. **Evaluation is Colab-only**: the web UI dispatches `colab/run_on_colab.sh`, which runs
-the full T4 baseline and batch, and imports the downloaded artifacts. The local server never starts
-vLLM or scores a model.
+leaderboard. **Evaluation is Colab-only and automatic**: when validation passes, the backend syncs
+that submission to a temporary git ref, runs the full T4 baseline + submission pipeline through
+`colab/run_on_colab.sh`, and imports the downloaded result directly into the leaderboard. The local
+server never starts vLLM or scores a model.
 
 ```bash
 # from the repository root, after `make setup`
@@ -23,23 +24,26 @@ make web
   `submissions/<team>/<model_source>/`, records the submission in
   `web/data/hackathon.sqlite`, and launches `hackathon-eval validate` in a background thread.
   Complete local weights must also include `tokenizer_config.json` and `tokenizer.json`.
-- `POST /api/submissions/<team>/check` re-runs local validation. A successful re-check clears a
-  prior `FAILED_VALIDATION` so the team leaves the failed queue.
-- `POST /api/colab/evaluate` starts the Colab batch. It runs `bash colab/run_on_colab.sh`, which
-  computes the full T4 holdout baseline and evaluates every submission in that same session. When
-  the archive is downloaded, the backend imports it into `results/` and the leaderboard.
-  This endpoint requires the `colab` CLI, an authenticated Colab account, a pushed `HEAD`, and
-  every submission manifest tracked in git; otherwise it returns 409 with the reason.
+- `POST /api/submissions/<team>/check` re-runs local validation. On success it starts the direct
+  Colab evaluation; a successful re-check clears a prior `FAILED_VALIDATION`.
+- After validation succeeds, the backend creates a temporary commit containing exactly
+  `submissions/<team>/`, pushes it to a temporary branch, and runs
+  `bash colab/run_on_colab.sh --teams <team>`. That run computes the full T4 holdout baseline and
+  scores the submission in the same session, then the backend imports the team result and baseline
+  into `results/` and the leaderboard.
+  This requires the `colab` CLI and an authenticated Colab account; server code changes must be
+  committed. Uploaded weights are included in the temporary commit with `git add -f`, so very large
+  checkpoints should be published to the Hugging Face Hub and submitted as a pinned link.
 - Per-team `POST /api/submissions/<team>/evaluate` is intentionally disabled and returns 410:
-  evaluation is Colab-only.
+  evaluation starts automatically after validation and runs on Colab.
 - `DELETE /api/submissions/<team>` removes the database row, the run directory, and
-  `submissions/<team>/`; it refuses while a validation or Colab batch is running.
+  `submissions/<team>/`; it refuses while validation or a Colab evaluation is running.
 - `GET /api/leaderboard` returns scored results, failures, the queue, and the baseline.
 - `GET /api/export` downloads the SQLite database.
 
 The leaderboard syncs every `results/runs/*/result.json` on each request. Files are the source of
-truth: a SQLite result row whose file has disappeared is removed. After a Colab batch the backend
-replaces `results/` with the downloaded T4 run and re-imports it.
+truth: a SQLite result row whose file has disappeared is removed. After each Colab run the backend
+copies that submission's result and the run baseline into `results/` and re-imports them.
 
 ## Environment
 
@@ -64,7 +68,7 @@ The `colab` CLI must be installed and authenticated on the machine running the w
 
 - `index.html` — rules, scoring, and run order.
 - `submit.html` — team name, Hugging Face link or weight upload, and a complete/LoRA toggle.
-- `leaderboard.html` — scored table, queue, and the **Run Colab evaluation** button.
+- `leaderboard.html` — the scored table and the per-submission validation/evaluation queue.
 - `assets/` — styles, API helper, page scripts.
 - `server.py` — HTTP server, SQLite store, local validator, and Colab dispatcher.
 
@@ -80,7 +84,8 @@ The UI uses ui-sdk for fields, inputs, textareas, segmented controls, file input
 - The backend never runs participant code. It invokes the harness CLI for validation; the
   validator rejects remote code, other model families, quantization configs, and oversized
   checkpoints.
-- One Colab batch runs at a time. A second request reports `BUSY`.
-- Submissions must be committed and pushed before a Colab batch; the remote run clones the pushed
-  ref, so local untracked submissions are not visible to it.
+- Each submission runs its own Colab baseline + submission pipeline. Runs are serialized.
+- The backend creates the temporary ref automatically; no manual commit or batch step is required.
+- The baseline note on the leaderboard is from the latest run; each team result stores the baseline
+  metrics it was scored against.
 - `web/data/` (the SQLite database and job logs) is never served as a static file.

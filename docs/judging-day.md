@@ -35,14 +35,17 @@ accelerate). The optional web UI needs only the core install.
 
 `make web` serves the submission and leaderboard UI at `http://127.0.0.1:8080`. The backend writes
 `submissions/<team>/submission.yaml`, saves uploaded weights next to it, and runs the CPU-only
-validator. **Evaluation is Colab-only**: commit and push the submissions, then click **Run Colab
-evaluation**. The backend runs `colab/run_on_colab.sh`, which computes the full T4 holdout baseline
-and evaluates every submission in the same Colab session, then imports the downloaded results into
-the leaderboard. The local server never starts vLLM and needs no GPU.
+validator. **Evaluation is Colab-only and automatic**: when validation passes, the backend creates a
+temporary git ref containing that submission and runs `colab/run_on_colab.sh --teams <team>`. The
+remote run computes the full T4 holdout baseline and scores the submission in the same session, then
+the backend imports the result directly into the leaderboard. The local server never starts vLLM and
+needs no GPU.
 
-The Colab dispatcher needs the `colab` CLI installed and authenticated, a pushed `HEAD`, and every
-submission manifest tracked in git. Complete local weight uploads must include the tokenizer files
-(`tokenizer_config.json` and `tokenizer.json`), because vLLM serves the uploaded directory directly.
+The Colab dispatcher needs the `colab` CLI installed and authenticated; server code changes must be
+committed. Complete local weight uploads must include the tokenizer files
+(`tokenizer_config.json` and `tokenizer.json`). Very large uploaded checkpoints should instead be
+published to the Hugging Face Hub and submitted as a pinned link, because the temporary Colab ref is
+a git push.
 
 ## Running on Colab (T4, 16 GB)
 

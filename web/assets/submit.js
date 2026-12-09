@@ -184,24 +184,26 @@ function startPolling(teamId) {
       const result = data.result;
       const state = submission?.status || "PENDING";
       if (state === "CHECKING") {
-        setStatus("info", `Checking <span class="mono">${escapeHtml(teamId)}</span> with the harness…`);
+        setStatus("info", `Validating <span class="mono">${escapeHtml(teamId)}</span>…`);
       } else if (state === "VALIDATED") {
-        setStatus("ok", `Validation passed for <span class="mono">${escapeHtml(teamId)}</span>. The submission is ready for Colab evaluation. <a href="leaderboard.html">Open the leaderboard</a>.`);
-        toast.success("Validation passed", { description: `${teamId} is ready for Colab evaluation.` });
-        stopPolling();
-      } else if (state === "FAILED_VALIDATION" || state === "ERROR") {
-        setStatus("error", `Validation failed for <span class="mono">${escapeHtml(teamId)}</span>: ${escapeHtml(submission?.detail || "see results")}.`);
-        toast.error("Validation failed", { description: submission?.detail || "Open the leaderboard for details." });
-        stopPolling();
+        setStatus("info", `Validation passed for <span class="mono">${escapeHtml(teamId)}</span>. Starting the Colab pipeline…`);
+      } else if (state === "PENDING" || state === "QUEUED") {
+        setStatus("info", `Queued for Colab evaluation: <span class="mono">${escapeHtml(teamId)}</span>.`);
       } else if (state === "RUNNING") {
-        setStatus("info", `Evaluation is running for <span class="mono">${escapeHtml(teamId)}</span>. This can take a while.`);
+        setStatus("info", `The Colab pipeline is running for <span class="mono">${escapeHtml(teamId)}</span>. This can take a while.`);
       } else if (state === "SUCCESS") {
         const score = result?.scoring?.composite_score;
         setStatus("ok", `Evaluation complete for <span class="mono">${escapeHtml(teamId)}</span>${score == null ? "" : `: composite ${escapeHtml(String(score))}`}. <a href="leaderboard.html">Open the leaderboard</a>.`);
         toast.success("Evaluation complete", { description: `${teamId} is on the leaderboard.` });
         stopPolling();
-      } else if (state === "PENDING") {
-        setStatus("info", `Queued: <span class="mono">${escapeHtml(teamId)}</span>.`);
+      } else if (state === "FAILED_VALIDATION") {
+        setStatus("error", `Validation failed for <span class="mono">${escapeHtml(teamId)}</span>: ${escapeHtml(submission?.detail || "see results")}.`);
+        toast.error("Validation failed", { description: submission?.detail || "Open the leaderboard for details." });
+        stopPolling();
+      } else if (state === "ERROR" || state === "RUNTIME_ERROR" || state === "SERVER_STARTUP_ERROR" || state === "EVAL_TIMEOUT") {
+        setStatus("error", `Evaluation failed for <span class="mono">${escapeHtml(teamId)}</span>: ${escapeHtml(submission?.detail || "see results")}.`);
+        toast.error("Evaluation failed", { description: submission?.detail || "Open the leaderboard for details." });
+        stopPolling();
       } else {
         setStatus("info", `Status: ${escapeHtml(state)}. <a href="leaderboard.html">Open the leaderboard</a>.`);
       }
