@@ -42,6 +42,11 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def normalise_model_ref(value: str) -> str:
+    """Trim whitespace and a trailing slash so two spellings of one repo id compare equal."""
+    return value.strip().rstrip("/")
+
+
 def default_challenge_config_path() -> Path:
     """``configs/challenge.yaml`` of an editable install, else relative to the current directory."""
     editable = PACKAGE_DIR.parents[1] / "configs" / "challenge.yaml"
@@ -86,8 +91,16 @@ class SubmissionType(StrEnum):
 
 
 class ChallengeMeta(StrictModel):
+    """The challenge rules: the baseline anchor plus every accepted fine-tune source.
+
+    ``base_model`` is the untouched model the baseline, efficiency and retention comparisons are
+    anchored to. ``allowed_base_models`` is what a submission may be fine-tuned from; when omitted
+    it defaults to the anchor alone, and it must always include the anchor.
+    """
+
     name: str
     base_model: str
+    allowed_base_models: list[str] | None = None
     base_model_type: str = "qwen3"
     base_architectures: list[str] = Field(default_factory=lambda: ["Qwen3ForCausalLM"])
     max_parameters: int = Field(gt=0)
@@ -99,6 +112,35 @@ class ChallengeMeta(StrictModel):
         if not value.strip():
             raise ValueError("challenge.base_model must not be blank")
         return value
+
+    @field_validator("allowed_base_models")
+    @classmethod
+    def _allowed_entries_not_blank(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        if any(not ref.strip() for ref in value):
+            raise ValueError("challenge.allowed_base_models must not contain a blank entry")
+        return value
+
+    @model_validator(mode="after")
+    def _allowed_base_models_are_consistent(self) -> ChallengeMeta:
+        if self.allowed_base_models is None:
+            self.allowed_base_models = [self.base_model]
+        refs = [normalise_model_ref(ref) for ref in self.allowed_base_models]
+        if len(set(refs)) != len(refs):
+            raise ValueError("challenge.allowed_base_models must not repeat a model")
+        if normalise_model_ref(self.base_model) not in refs:
+            raise ValueError(
+                "challenge.allowed_base_models must include challenge.base_model: the baseline "
+                "anchor is itself an accepted fine-tune source"
+            )
+        return self
+
+    @property
+    def allowed_base_model_refs(self) -> tuple[str, ...]:
+        """The accepted fine-tune sources, normalised for comparison."""
+        assert self.allowed_base_models is not None  # the model validator guarantees this
+        return tuple(normalise_model_ref(ref) for ref in self.allowed_base_models)
 
     @field_validator("allow_trust_remote_code")
     @classmethod
@@ -218,7 +260,7 @@ class ScoringSettings(StrictModel):
 
 
 class ChallengeConfig(StrictModel):
-    """The single source of truth for rules, base model, weights and limits (SPEC.md §3.1)."""
+    """The single source of truth for rules, base models, weights and limits (SPEC.md §3.1)."""
 
     challenge: ChallengeMeta
     vllm: VLLMSettings

@@ -39,7 +39,7 @@
   <p class="eyebrow">Sub-1B LLM Fine-Tuning Hackathon</p>
   <h1>Fine-tune a small model. Get a deterministic score.</h1>
   <p class="lead">
-    Fine-tune <strong>Qwen/Qwen3-0.6B</strong>, submit merged safetensors weights or a LoRA adapter,
+    Fine-tune <strong>Qwen/Qwen3-0.6B</strong> or <strong>Qwen/Qwen3-0.6B-Base</strong>, submit merged safetensors weights or a LoRA adapter,
     and the harness validates the checkpoint, serves it with vLLM, runs the fixed suites, and
     publishes a leaderboard. No LLM-as-judge and no participant code execution. The web backend
     validates submissions and dispatches the full Colab vLLM pipeline; the Python harness is authoritative.
@@ -60,7 +60,7 @@
   <article class="card">
     <h3>Model</h3>
     <dl class="spec-list">
-      <div><dt>Base model</dt><dd>Qwen/Qwen3-0.6B (fixed; <span class="mono">model_type: qwen3</span>, <span class="mono">architectures: Qwen3ForCausalLM</span>)</dd></div>
+      <div><dt>Base model</dt><dd>Qwen/Qwen3-0.6B or Qwen/Qwen3-0.6B-Base (fixed; <span class="mono">model_type: qwen3</span>, <span class="mono">architectures: Qwen3ForCausalLM</span>; the baseline anchor is the instruct model)</dd></div>
       <div><dt>Parameter limit</dt><dd>Strictly under 1,000,000,000, including a LoRA adapter</dd></div>
       <div><dt>Format</dt><dd>Merged Hugging Face or local safetensors checkpoint, or a PEFT LoRA adapter (<span class="mono">adapter_config.json</span> plus <span class="mono">adapter_model*.safetensors</span>)</dd></div>
       <div><dt>Rejected</dt><dd>Any other base model or architecture, <span class="mono">quantization_config</span>, GGUF, ONNX, remote code, and unpinned Hub revisions</dd></div>

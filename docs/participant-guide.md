@@ -6,8 +6,11 @@ serves that model with vLLM on the judging GPU, and scores what the model answer
 
 ## 1. Train your model elsewhere
 
-The base model is `Qwen/Qwen3-0.6B` (see `challenge.base_model` in `configs/challenge.yaml`). The hard
-rule is the parameter ceiling: **strictly under 1,000,000,000 parameters in total**, counted as the base
+You can fine-tune `Qwen/Qwen3-0.6B` (the instruct model) or `Qwen/Qwen3-0.6B-Base` (the pre-trained
+base model); both are listed in `challenge.allowed_base_models` in `configs/challenge.yaml`, and no
+other source is accepted. The baseline anchor is the untouched instruct model `Qwen/Qwen3-0.6B`: your
+speed, retention and forgetting flags are measured against it whichever base you pick. The hard rule
+is the parameter ceiling: **strictly under 1,000,000,000 parameters in total**, counted as the base
 model plus your adapter if you submit a LoRA. Merged checkpoints are counted exactly; LoRA submissions
 are counted as base + adapter.
 
@@ -104,8 +107,9 @@ notes: "LoRA r=16 on all linear layers."
 ```
 
 The adapter's `adapter_config.json` must have `base_model_name_or_path` pointing at
-`Qwen/Qwen3-0.6B`, otherwise the submission is rejected with `BASE_MODEL_MISMATCH`; the adapter
-directory needs `adapter_model*.safetensors`. A local adapter directory works the same way with
+`Qwen/Qwen3-0.6B` or `Qwen/Qwen3-0.6B-Base`, otherwise the submission is rejected with
+`BASE_MODEL_MISMATCH`; the adapter directory needs `adapter_model*.safetensors`. The harness serves
+the base your adapter names. A local adapter directory works the same way with
 `model_source: "adapter"` and `revision: null`.
 
 ### About `system_prompt`
@@ -131,10 +135,10 @@ machine-readable reason:
 | `untrusted_code` | `AUTO_MAP_PRESENT` | `config.json` declares `auto_map`, which would execute participant code |
 | | `TRUST_REMOTE_CODE_REQUIRED` | `config.json` sets `trust_remote_code: true` |
 | | `QUANTIZED_WEIGHTS` | `config.json` declares `quantization_config`; only full-precision safetensors are accepted |
-| | `MODEL_FAMILY_MISMATCH` | A merged checkpoint's `model_type` or `architectures` is not the fixed base model |
+| | `MODEL_FAMILY_MISMATCH` | A merged checkpoint's `model_type` or `architectures` is not the fixed qwen3 family |
 | `parameter_count` | `PARAMETER_LIMIT_EXCEEDED` | Base + adapter is 1B parameters or more |
 | | `PARAMETER_COUNT_UNKNOWN` | The weights publish no safetensors metadata to audit |
-| | `BASE_MODEL_MISMATCH` | A merged checkpoint declares another model family, or a LoRA adapter was trained against something other than `challenge.base_model` |
+| | `BASE_MODEL_MISMATCH` | A merged checkpoint declares another model family, or a LoRA adapter was trained against something other than the models in `challenge.allowed_base_models` |
 | | `MISSING_ADAPTER_CONFIG` / `MISSING_ADAPTER_WEIGHTS` | The LoRA submission is missing `adapter_config.json` or `adapter_model*.safetensors` |
 | | `SAFETENSORS_UNREADABLE` | A safetensors header could not be parsed |
 | `system_prompt` | `SYSTEM_PROMPT_TOO_LONG` | The system prompt exceeds 512 characters |

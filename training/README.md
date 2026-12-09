@@ -1,6 +1,6 @@
 # Training boilerplate
 
-Minimal import/export boilerplate for `Qwen/Qwen3-0.6B`.
+Minimal import/export boilerplate for the accepted base models: `Qwen/Qwen3-0.6B` (instruct) or `Qwen/Qwen3-0.6B-Base` (pre-trained).
 
 - `train.py` — load rows, export weights; `train()` is a stub to implement.
 - `train.ipynb` — the same flow as notebook cells.

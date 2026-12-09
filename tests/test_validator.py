@@ -13,6 +13,7 @@ from hackathon_eval.validator import Reason, validate, validate_and_record
 from support import (
     BASE_MODEL,
     BASE_PARAMS,
+    PRETRAINED_BASE_MODEL,
     FakeRemote,
     challenge_dict,
     remote_for_adapter,
@@ -104,6 +105,71 @@ def test_valid_lora_adapter_from_hf_passes(tmp_path):
     result = validate(manifest, challenge(), remote=remote_for_adapter())
     assert result.passed, result.summary()
     assert result.model_ref == BASE_MODEL
+
+
+def test_lora_adapter_on_the_pretrained_base_passes(tmp_path):
+    submission_dir = tmp_path / "submissions" / "team_alpha"
+    write_adapter_dir(
+        submission_dir / "adapter",
+        adapter_config={"base_model_name_or_path": PRETRAINED_BASE_MODEL, "r": 16},
+    )
+    manifest = write_manifest(
+        submission_dir / "submission.yaml",
+        submission_type="lora_adapter",
+        model_source="adapter",
+    )
+    remote = remote_for_adapter(base_model=PRETRAINED_BASE_MODEL)
+    result = validate(manifest, challenge(), remote=remote)
+    assert result.passed, result.summary()
+    assert result.model_ref == PRETRAINED_BASE_MODEL
+    assert result.adapter_ref is not None and result.adapter_ref.endswith("adapter")
+
+
+def test_lora_adapter_on_the_pretrained_base_from_hf_passes(tmp_path):
+    manifest = write_manifest(
+        tmp_path / "submissions" / "team_alpha" / "submission.yaml",
+        submission_type="lora_adapter",
+        model_source="alice/qwen3-0.6b-grpo",
+        revision="a1b2c3d4e5f6",
+    )
+    remote = remote_for_adapter(base_model=PRETRAINED_BASE_MODEL)
+    result = validate(manifest, challenge(), remote=remote)
+    assert result.passed, result.summary()
+    assert result.model_ref == PRETRAINED_BASE_MODEL
+
+
+def test_lora_adapter_on_an_unlisted_base_is_rejected(tmp_path):
+    submission_dir = tmp_path / "submissions" / "team_alpha"
+    write_adapter_dir(
+        submission_dir / "adapter",
+        adapter_config={"base_model_name_or_path": "Qwen/Qwen3-1.7B", "r": 16},
+    )
+    manifest = write_manifest(
+        submission_dir / "submission.yaml",
+        submission_type="lora_adapter",
+        model_source="adapter",
+    )
+    result = validate(manifest, challenge(), remote=remote_for_adapter())
+    assert not result.passed
+    assert Reason.BASE_MODEL_MISMATCH.value in reasons(result)
+    assert PRETRAINED_BASE_MODEL in result.failures[0].detail
+
+
+def test_lora_adapter_on_the_pretrained_base_needs_it_among_the_allowed_models(tmp_path):
+    submission_dir = tmp_path / "submissions" / "team_alpha"
+    write_adapter_dir(
+        submission_dir / "adapter",
+        adapter_config={"base_model_name_or_path": PRETRAINED_BASE_MODEL, "r": 16},
+    )
+    manifest = write_manifest(
+        submission_dir / "submission.yaml",
+        submission_type="lora_adapter",
+        model_source="adapter",
+    )
+    instruct_only = challenge(challenge__allowed_base_models=[BASE_MODEL])
+    result = validate(manifest, instruct_only, remote=remote_for_adapter())
+    assert not result.passed
+    assert Reason.BASE_MODEL_MISMATCH.value in reasons(result)
 
 
 @pytest.mark.parametrize("revision", ["main", "master", "HEAD", "v1.0", "abc", "", None])

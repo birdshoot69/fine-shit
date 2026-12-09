@@ -19,6 +19,7 @@ from safetensors.numpy import save_file
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 BASE_MODEL = "Qwen/Qwen3-0.6B"
+PRETRAINED_BASE_MODEL = "Qwen/Qwen3-0.6B-Base"
 BASE_PARAMS = 596_049_920
 
 
@@ -28,6 +29,7 @@ def challenge_dict(**overrides: Any) -> dict[str, Any]:
         "challenge": {
             "name": "Sub-1B LLM Fine-Tuning Hackathon",
             "base_model": BASE_MODEL,
+            "allowed_base_models": [BASE_MODEL, PRETRAINED_BASE_MODEL],
             "max_parameters": 1000000000,
             "allow_trust_remote_code": False,
         },
@@ -177,12 +179,14 @@ class FakeRemote:
 
 
 def remote_for_adapter(
-    repo: str = "alice/qwen3-0.6b-grpo", revision: str = "a1b2c3d4e5f6"
+    repo: str = "alice/qwen3-0.6b-grpo",
+    revision: str = "a1b2c3d4e5f6",
+    base_model: str = BASE_MODEL,
 ) -> FakeRemote:
-    adapter_config = {"base_model_name_or_path": BASE_MODEL, "r": 16, "peft_type": "LORA"}
+    adapter_config = {"base_model_name_or_path": base_model, "r": 16, "peft_type": "LORA"}
     return FakeRemote(
         texts={(repo, "adapter_config.json"): json.dumps(adapter_config)},
-        parameters={repo: 1_048_576, BASE_MODEL: BASE_PARAMS},
+        parameters={repo: 1_048_576, base_model: BASE_PARAMS},
         files={
             repo: [
                 ("adapter_config.json", 512),
