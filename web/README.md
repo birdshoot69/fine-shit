@@ -39,6 +39,10 @@ make web
 - `DELETE /api/submissions/<team>` removes the database row, the run directory, and
   `submissions/<team>/`; it refuses while validation or a Colab evaluation is running.
 - `GET /api/leaderboard` returns scored results, failures, the queue, and the baseline.
+- `GET /api/submissions/<team>/log` returns the stage and the tail of the active Colab job log.
+  The leaderboard opens it in a live-updating dialog when a queue row is clicked; the submit page
+  shows the same log after validation. The CLI emits `[stage]` and `[progress]` lines, including
+  per-example MMLU and holdout counts, and inspect streams its LiveBench progress.
 - `GET /api/export` downloads the SQLite database.
 
 The leaderboard syncs every `results/runs/*/result.json` on each request. Files are the source of
