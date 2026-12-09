@@ -12,6 +12,7 @@ const dataNote = document.getElementById("data-note");
 let scoredRows = [];
 let selectedTechnique = "__all__";
 let pollTimer = null;
+const expandedTeams = new Set();
 
 const TYPE_LABELS = {
   merged_hf: "Hub · merged",
@@ -57,7 +58,16 @@ function normalize(payload) {
   };
 }
 
-function metricDetails(row) {
+function metricToggle(row) {
+  const id = escapeHtml(row.team_id);
+  const open = expandedTeams.has(row.team_id);
+  return `<button type="button" class="metric-toggle" data-metric-toggle data-team="${id}" aria-expanded="${open}" aria-controls="metrics-${id}">
+    <span class="metric-toggle-label">${open ? "Hide metrics" : "All metrics"}</span>
+    <span class="chev" aria-hidden="true">▾</span>
+  </button>`;
+}
+
+function metricPanel(row) {
   const categories =
     Object.entries(row.categories)
       .map(([category, score]) => `${category}: ${formatNumber(score, 4)}`)
@@ -71,27 +81,37 @@ function metricDetails(row) {
       .map(([category, scope]) => `${category}: ${scope}`)
       .join(" · ") || "n/a";
   const holdout =
-    row.holdout == null
-      ? ""
-      : `<span>Holdout accuracy</span><span>${formatPct(row.holdout)}</span>`;
-  return `<details class="metric-details"><summary>All metrics</summary><div class="metric-grid">
-    <span>LiveBench</span><span>${formatNumber(row.livebench, 4)}</span>
-    <span>Categories</span><span>${escapeHtml(categories)}</span>
-    <span>Items</span><span>${escapeHtml(samples)}</span>
-    <span>Scopes</span><span>${escapeHtml(scopes)}</span>
-    <span>Format</span><span>${formatPct(row.format)}</span>
-    <span>Retention</span><span>${formatPct(row.retention)} (${escapeHtml(row.retentionScope || "unknown")}, ${row.sanitySamples ?? "?"} items)</span>
-    <span>Median TPS</span><span>${formatNumber(row.tps, 1)}</span>
-    <span>p95 latency</span><span>${row.p95 == null ? "n/a" : `${formatNumber(row.p95, 2)} s`}</span>
-    <span>Mean completion tokens</span><span>${row.meanTokens == null ? "n/a" : formatNumber(row.meanTokens, 1)}</span>
-    <span>Peak VRAM</span><span>${row.peak == null ? "n/a" : `${row.peak} MB`}</span>
-    <span>Dtype</span><span>${escapeHtml(row.dtype || "unknown")}</span>
-    <span>Baseline LiveBench</span><span>${formatNumber(row.baselineMetrics.livebench_avg, 4)}</span>
-    <span>Baseline retention</span><span>${formatPct(row.baselineMetrics.retention_accuracy)}</span>
-    <span>Baseline TPS</span><span>${formatNumber(row.baselineMetrics.median_tps, 1)}</span>
-    <span>Fingerprint</span><span class="mono">${escapeHtml(row.fingerprint || "n/a")}</span>
-    ${holdout}
-  </div></details>`;
+    row.holdout == null ? "" : `<span>Holdout accuracy</span><span>${formatPct(row.holdout)}</span>`;
+  const pair = (label, value, mono = false) =>
+    `<span>${label}</span><span class="${mono ? "mono " : ""}metric-value">${value}</span>`;
+  const group = (title, cells) =>
+    `<div class="metric-group"><div class="metric-group-title">${title}</div><div class="metric-grid">${cells}</div></div>`;
+  return `<div class="metric-panel" role="region" aria-label="All metrics for ${escapeHtml(row.display_name)}">
+    ${group("LiveBench", [
+      pair("Average", formatNumber(row.livebench, 4)),
+      pair("Categories", escapeHtml(categories)),
+      pair("Items", escapeHtml(samples)),
+      pair("Scopes", escapeHtml(scopes)),
+      holdout,
+    ].join(""))}
+    ${group("Throughput &amp; memory", [
+      pair("Median TPS", formatNumber(row.tps, 1)),
+      pair("p95 latency", row.p95 == null ? "n/a" : `${formatNumber(row.p95, 2)} s`),
+      pair("Mean completion tokens", row.meanTokens == null ? "n/a" : formatNumber(row.meanTokens, 1)),
+      pair("Peak VRAM", row.peak == null ? "n/a" : `${row.peak} MB`),
+    ].join(""))}
+    ${group("Compliance", [
+      pair("Format", formatPct(row.format)),
+      pair("Retention", `${formatPct(row.retention)} (${escapeHtml(row.retentionScope || "unknown")}, ${row.sanitySamples ?? "?"} items)`),
+      pair("Dtype", escapeHtml(row.dtype || "unknown")),
+    ].join(""))}
+    ${group("Baseline comparison", [
+      pair("Baseline LiveBench", formatNumber(row.baselineMetrics.livebench_avg, 4)),
+      pair("Baseline retention", formatPct(row.baselineMetrics.retention_accuracy)),
+      pair("Baseline TPS", formatNumber(row.baselineMetrics.median_tps, 1)),
+    ].join(""))}
+    ${group("Run identity", pair("Fingerprint", escapeHtml(row.fingerprint || "n/a"), true))}
+  </div>`;
 }
 
 function errorDetail(payload) {
@@ -120,6 +140,8 @@ function renderScored() {
   body.innerHTML = rows
     .map((row) => {
       const flags = row.flags.length ? `<div class="flag">${escapeHtml(row.flags.join(", "))}</div>` : "";
+      const id = escapeHtml(row.team_id);
+      const open = expandedTeams.has(row.team_id);
       return `<tr>
         <td class="rank num">${row.rank}</td>
         <td class="team"><strong>${escapeHtml(row.display_name)}</strong><span>${escapeHtml(row.team_id)} · ${escapeHtml(row.technique)}</span></td>
@@ -130,8 +152,11 @@ function renderScored() {
         <td class="num col-retention">${formatPct(row.retention)}</td>
         <td class="num col-tps">${formatNumber(row.tps, 1)}</td>
         <td class="num col-vram">${row.peak == null ? "n/a" : row.peak}</td>
-        <td><span class="badge good">Scored</span>${flags}${metricDetails(row)}</td>
+        <td><span class="badge good">Scored</span>${flags}${metricToggle(row)}</td>
         <td>${actionButtons(row.team_id)}</td>
+      </tr>
+      <tr class="metrics-row" id="metrics-${id}"${open ? "" : " hidden"}>
+        <td colspan="11">${metricPanel(row)}</td>
       </tr>`;
     })
     .join("");
@@ -380,6 +405,19 @@ async function handleAction(event) {
   }
 }
 
+body.addEventListener("click", (event) => {
+  const toggle = event.target.closest("button[data-metric-toggle]");
+  if (!toggle) return;
+  const teamId = toggle.dataset.team;
+  const panel = document.getElementById(`metrics-${teamId}`);
+  if (!panel) return;
+  const open = !panel.hidden;
+  panel.hidden = open;
+  toggle.setAttribute("aria-expanded", String(!open));
+  toggle.querySelector(".metric-toggle-label").textContent = open ? "All metrics" : "Hide metrics";
+  if (open) expandedTeams.delete(teamId);
+  else expandedTeams.add(teamId);
+});
 queueBody.addEventListener("click", (event) => {
   if (event.target.closest("button[data-action]")) return;
   const row = event.target.closest("tr[data-team]");

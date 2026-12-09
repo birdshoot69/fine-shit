@@ -70,7 +70,7 @@ The `colab` CLI must be installed and authenticated on the machine running the w
 
 ## Files
 
-- `index.html` — rules, scoring, and run order.
+- `index.html` — rules, datasets, and scoring.
 - `submit.html` — team name, Hugging Face link or weight upload, and a complete/LoRA toggle.
 - `leaderboard.html` — the scored table and the per-submission validation/evaluation queue.
 - `assets/` — styles, API helper, page scripts.

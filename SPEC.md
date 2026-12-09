@@ -1,8 +1,6 @@
-# Hackathon Evaluation & Scoring Harness — Engineering Handoff Specification
+# Hackathon Evaluation & Scoring Harness — Specification
 
-Save this document as `SPEC.md` in a fresh repository and hand it directly to your coding agent.
-
-> **Critical Pre-Build Note (Contamination Reality Check):** Public LiveBench datasets on Hugging Face (`huggingface.co/datasets/livebench/`) hold questions uploaded through April 7, 2025 (reflecting the `2024-11-25` public release), while newer releases remain held back from public Hugging Face mirrors. Querying `instruction_following` (200 items) and `data_analysis` (150 items) at post-April 2025 dates still runs cleanly, but it evaluates those active `2024-11-25` rows. The base model is fixed to `Qwen/Qwen3-0.6B`; it is not swappable. The generated 70/30 train/holdout split and the optional **Private Holdout Suite** hook are the contamination mitigations.
+> **Contamination reality check:** Public LiveBench datasets on Hugging Face (`huggingface.co/datasets/livebench/`) hold questions uploaded through April 7, 2025 (reflecting the `2024-11-25` public release), while newer releases remain held back from public Hugging Face mirrors. Querying `instruction_following` (200 items) and `data_analysis` (150 items) at post-April 2025 dates still runs cleanly, but it evaluates those active `2024-11-25` rows. The base model is fixed to `Qwen/Qwen3-0.6B`; it is not swappable. The generated 70/30 train/holdout split and the optional **Private Holdout Suite** hook are the contamination mitigations.
 
 ## 1. Objective & Scope
 
@@ -16,15 +14,18 @@ The system must accept participant model submissions (merged Hugging Face weight
 * Do not use LLM-as-a-judge evaluators (all scoring must be 100% programmatic and deterministic).
 * Do not execute untrusted participant code (`trust_remote_code=False` everywhere).
 
-## 2. Target Repository Layout
+## 2. Repository Layout
 
 ```text
-hackathon-eval/
+fine-shit/
 ├── pyproject.toml                   # Python 3.11 pinned (required by inspect_evals/livebench)
+├── Makefile                         # setup / test / lint / demo / data / web entrypoints
 ├── configs/
-│   └── challenge.yaml               # Single source of truth for rules, base model, weights, limits
-├── eval_sets/
-│   └── private_holdout.jsonl        # Optional organizer-only test set (gitignored in public repo)
+│   ├── challenge.yaml               # Single source of truth for rules, base model, weights, limits
+│   ├── challenge.colab-t4.yaml      # T4 profile: dtype float16, gpu_memory_utilization 0.90
+│   └── splits.yaml                  # Seed and train ratio for the 70/30 train/holdout split
+├── data/                            # Generated split; only data/README.md is tracked
+│   └── holdout/                     # Private holdout ids and private_holdout.jsonl (gitignored)
 ├── submissions/
 │   ├── _template/
 │   │   └── submission.yaml          # Copyable template for participants
@@ -33,28 +34,32 @@ hackathon-eval/
 ├── src/
 │   └── hackathon_eval/
 │       ├── __init__.py
-│       ├── cli.py                   # Typer or Click CLI entrypoint
+│       ├── cli.py                   # Typer CLI entrypoint (the five commands of §6.1)
 │       ├── config.py                # Pydantic models for challenge.yaml & submission.yaml
-│       ├── validator.py             # Anti-cheat: param count < 1B, base model match, SHA-256 hash
+│       ├── data.py                  # Deterministic 70/30 train/holdout split (`make data`)
+│       ├── validator.py             # Anti-cheat: param count < 1B, base model match, SHA-256 fingerprint
 │       ├── vllm_manager.py          # Subprocess lifecycle, health check, VRAM monitor, teardown
 │       ├── runners/
 │       │   ├── livebench_runner.py  # inspect_evals/livebench wrapper + log parser
 │       │   ├── sanity_runner.py     # Fixed 100-item MMLU + format compliance + TPS benchmark
 │       │   └── holdout_runner.py    # Optional private verifiable JSONL runner
 │       ├── scoring.py               # Composite score math, normalization, tie-breakers
-│       └── leaderboard.py           # Generates LEADERBOARD.md, leaderboard.csv, summary.json
-├── results/                         # Generated artifacts (gitignored except final leaderboard)
+│       ├── leaderboard.py           # Generates LEADERBOARD.md, leaderboard.csv, summary.json
+│       ├── mockserver.py            # Local OpenAI-compatible mock model server
+│       └── demo.py                  # GPU-free end-to-end mocked pipeline (`make demo`)
+├── results/                         # Generated artifacts (runs/ gitignored; baseline and leaderboard stay)
 │   ├── baseline.json
 │   └── runs/<team_id>/
 │       ├── result.json
 │       ├── inspect_logs/
 │       ├── sanity_traces.jsonl
 │       └── vllm.log
-└── tests/
-    ├── test_validator.py
-    ├── test_scoring.py
-    ├── test_format_parser.py
-    └── test_end_to_end_mock.py      # Runs full pipeline against a local mock OpenAI HTTP server
+├── web/                             # Submission and leaderboard UI plus backend (`make web`)
+├── colab/                           # Colab launcher, remote evaluator, and in-VM scripts
+├── tools/
+│   └── load_split.py                # Standard-library JSONL loader
+├── training/                        # Training starter: train.py, train.ipynb, README
+└── tests/                           # Hermetic suite: no GPU, no network, no model download
 ```
 
 ## 3. Configuration & Submission Contracts
@@ -185,7 +190,7 @@ inspect eval inspect_evals/livebench \
 ```
 
 * **Smoke Test Flag:** When `--smoke-test` is passed, append `--limit 5` to verify pipeline wiring in under 2 minutes.
-* **Log Extraction:** Use `inspect_ai.log.read_eval_log()` on the generated `.eval` / `.json` log file rather than brittle regex/dict indexing. Extract category mean score and sample count. Note that `inspect_evals/livebench` v`3-A` (2026-08-07) automatically grades outputs cut off inside an unterminated reasoning block as `0`.
+* **Log Extraction:** Use `inspect_ai.log.read_eval_log()` on the generated `.eval` / `.json` log file rather than brittle regex/dict indexing. Extract category mean score and sample count.
 * **Aggregation:** Compute `livebench_avg` as the unweighted arithmetic mean across configured categories (`instruction_following`, `data_analysis`).
 * **Holdout filter:** When `benchmarks.livebench.holdout_ids_path` names a category -> question_id mapping, average only the per-sample scores whose id is in the mapping. A missing sample is a category error, never a partial score.
 
@@ -323,50 +328,22 @@ hackathon-eval run team_yourname --smoke-test
 ### 6.4 Organizer Judging Day Runbook
 
 ```bash
-# 1. Freeze configs/challenge.yaml and verify GPU is idle
+# 1. Prepare the deterministic 70/30 train/holdout split and prove it is disjoint
+make data
+make data-verify
+
+# 2. Freeze configs/challenge.yaml and verify GPU is idle
 nvidia-smi
 
-# 2. Validate all submissions upfront (fast fail on bad manifests before burning GPU time)
+# 3. Validate all submissions upfront (fast fail on bad manifests before burning GPU time)
 for f in submissions/*/submission.yaml; do hackathon-eval validate "$f"; done
 
-# 3. Compute canonical baseline on the judging GPU
+# 4. Compute canonical baseline on the judging GPU
 hackathon-eval baseline --force
 
-# 4. Run full batch evaluation (idempotent: safe to resume if interrupted)
+# 5. Run full batch evaluation (idempotent: safe to resume if interrupted)
 hackathon-eval run-all --continue-on-error
 
-# 5. Generate final shareable leaderboard
+# 6. Generate final shareable leaderboard
 hackathon-eval leaderboard --output-dir results/
 ```
-
-## 7. Agent Implementation Plan & Acceptance Criteria
-
-Execute development in five sequential phases, verifying each gate before moving to the next:
-
-### Phase 1: Contracts & Validator
-
-* Implement `config.py` and `validator.py`.
-* **Gate:** `pytest tests/test_validator.py` passes, covering: valid merged/LoRA configs, rejection of unpinned HF revisions (`main`), rejection of `trust_remote_code` / `auto_map`, rejection of checkpoints with 1.0B+ parameters (mocked safetensors headers), and rejection of path traversal.
-
-### Phase 2: Format Parser & Scoring Engine
-
-* Implement the strict format compliance parser, composite math, tie-breakers, and leaderboard generator (`scoring.py`, `leaderboard.py`).
-* **Gate:** `pytest tests/test_format_parser.py tests/test_scoring.py` passes, covering: valid `<think>...</think>\nAnswer: B`, unclosed `<think>` tag marked non-compliant, `finish_reason="length"` marked non-compliant, speed cap at `1.25x`, catastrophic forgetting flag, and exact tie-breaking order.
-
-### Phase 3: vLLM Orchestrator & VRAM Monitor
-
-* Implement `vllm_manager.py` with health probing, log capture, `pynvml` polling (graceful fallback when no GPU is present during unit tests), and guaranteed process-group cleanup.
-* **Gate:** Context manager cleanly terminates child processes on both normal exit and simulated mid-run exception.
-
-### Phase 4: Evaluation Runners
-
-* Implement `livebench_runner.py`, `sanity_runner.py`, and `holdout_runner.py`.
-* **Gate:** `pytest tests/test_end_to_end_mock.py` runs `sanity_runner`, `holdout_runner`, `scoring`, and `leaderboard` end-to-end against a local mock OpenAI-compatible HTTP server (`fastapi`/`http.server`), producing valid `result.json`, `LEADERBOARD.md`, and `leaderboard.csv` without requiring a GPU.
-
-### Phase 5: Real GPU Smoke Verification
-
-* Run `hackathon-eval baseline --smoke-test` against `Qwen/Qwen3-0.6B` on a CUDA machine and verify:
-1. `vLLM` starts, serves, and tears down cleanly with zero leaked GPU memory.
-2. LiveBench (`instruction_following` + `data_analysis`) completes with `--limit 5` and returns non-null numeric scores.
-3. `sanity_traces.jsonl` records 10 MMLU traces with non-zero `median_tps` and `peak_vram_mb`.
-4. `results/LEADERBOARD.md` renders cleanly as a Markdown table.
