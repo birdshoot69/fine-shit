@@ -47,19 +47,35 @@ def run(
 ) -> int | subprocess.CompletedProcess[str]:
     printable = " ".join(shlex.quote(str(part)) for part in cmd)
     print(f"$ {printable}", flush=True)
-    completed = subprocess.run(
+    if capture:
+        return subprocess.run(
+            [str(part) for part in cmd],
+            cwd=str(cwd),
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    # colab exec forwards Python-level stdout, not the OS-level stdout of a child
+    # process. Read the child's output here and re-print it so the web job log sees
+    # the harness stages, per-request progress, and install output as they happen.
+    process = subprocess.Popen(
         [str(part) for part in cmd],
         cwd=str(cwd),
         env=env,
         text=True,
-        capture_output=capture,
-        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
     )
-    if capture:
-        return completed
-    if check and completed.returncode != 0:
-        fail(f"command failed with exit {completed.returncode}: {printable}")
-    return completed.returncode
+    assert process.stdout is not None
+    for line in process.stdout:
+        print(line, end="", flush=True)
+    returncode = process.wait()
+    if check and returncode != 0:
+        fail(f"command failed with exit {returncode}: {printable}")
+    return returncode
 
 
 def checkout(repo: str, ref: str, workdir: Path) -> None:

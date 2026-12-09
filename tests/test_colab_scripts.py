@@ -229,3 +229,22 @@ def test_env_report_reads_the_demo_artifacts(tmp_path):
     assert "dtype float16" in output
     assert "team_alpha" in output
     assert "LEADERBOARD.md" in output
+
+
+def test_evaluation_wrapper_streams_child_output(capsys):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "colab_run_evaluation", COLAB / "run_evaluation.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    code = module.run(
+        [sys.executable, "-c", "print('child progress line')"],
+        REPO,
+        check=False,
+    )
+    assert code == 0
+    assert "child progress line" in capsys.readouterr().out
