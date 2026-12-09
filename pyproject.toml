@@ -24,17 +24,21 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The default install stays fast and hermetic: `uv pip install -e ".[dev]"` pulls nothing that
-# needs a GPU, a network call or a model download for `pytest` to pass.
+# The default install stays fast and hermetic: `make setup` (`uv pip install -e ".[dev,data]"`)
+# pulls nothing that needs a GPU, a network call or a model download for `pytest` to pass.
 dev = ["pytest>=8.0", "ruff>=0.6"]
-# cais/mmlu for Suite B (spec §4.4). Installed explicitly on the judging machine (spec §6.2).
-data = ["datasets>=2.20"]
-# GPU judging machine (spec §6.2). vLLM is launched as a subprocess, never imported by tests.
-gpu = ["vllm>=0.8.5", "transformers>=4.51.0", "pynvml"]
-# Suite A (spec §4.3). The canonical install is spec §6.2's git command for packages/livebench.
+# cais/mmlu for Suite B (spec §4.4). Pinned to the version every published result was produced
+# with. The LiveBench package declares datasets>=4.8.5, so `data` and `livebench` cannot resolve in
+# one pass; colab/setup_colab.sh installs them sequentially and restores this pin afterwards.
+data = ["datasets==3.6.0"]
+# GPU judging machine and Colab T4 (spec §6.2). vLLM is launched as a subprocess, never imported by
+# tests. Pinned to the environment every published result was produced with.
+gpu = ["vllm==0.8.5", "torch==2.6.0", "transformers==4.51.3", "pynvml", "setuptools"]
+# Suite A (spec §4.3). The git package's distribution is named inspect-evals-livebench, and it
+# pulls its own newer datasets, so this extra must not be combined with `data` in one resolve.
 livebench = [
-  "inspect-ai>=0.3.30",
-  "livebench @ git+https://github.com/UKGovernmentBEIS/inspect_evals.git#subdirectory=packages/livebench",
+  "inspect-ai==0.3.295",
+  "inspect-evals-livebench @ git+https://github.com/UKGovernmentBEIS/inspect_evals.git#subdirectory=packages/livebench",
 ]
 # Training boilerplate in training/. GPU recommended; LoRA is the default path.
 train = [
@@ -61,7 +65,7 @@ pythonpath = ["src", "tests", "."]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests", "training", "tools"]
+src = ["src", "tests", "training", "tools", "web"]
 extend-exclude = ["training/*.ipynb"]
 
 [tool.ruff.lint]

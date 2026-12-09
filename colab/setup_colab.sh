@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# In-VM Colab setup: uv, a managed Python 3.11 environment, the GPU and LiveBench dependency sets,
-# and the deterministic 70/30 train/holdout split. Called by colab/run_evaluation.py.
+# Evaluator setup (runs in the Colab VM via colab/run_evaluation.py, or on any Linux GPU machine):
+# uv, a managed Python 3.11 environment, the pinned evaluator stack from the pyproject extras with
+# LiveBench installed after and the datasets/transformers pins restored, and the deterministic
+# 70/30 train/holdout split.
 #
 # Colab's kernel interpreter cannot be replaced, so nothing is imported into the kernel: everything
 # installs into .venv and the evaluator shells out to .venv/bin/...
@@ -48,12 +50,14 @@ STAMP="$(
 if [ -f "$MARKER" ] && [ "$(cat "$MARKER")" = "$STAMP" ]; then
   log "dependencies already installed for this pyproject.toml and setup script (marker $STAMP); skipping installs"
 else
-  log "installing the harness with [dev]"
-  uv pip install --python "$PY" -e ".[dev]"
-  log "installing the pinned judging stack"
-  uv pip install --python "$PY" \
-    "vllm==0.8.5" "torch==2.6.0" "transformers==4.51.3" "pynvml" "setuptools" \
-    "datasets>=2.20" "inspect-ai==0.3.295"
+  # Sequential by necessity: the LiveBench package declares datasets>=4.8.5 while every published
+  # result was produced with datasets==3.6.0. One resolver pass cannot express "install LiveBench,
+  # then let our pin win"; sequential uv pip install can. The versions themselves live in the
+  # pyproject extras (dev/gpu/data) and the pins below.
+  log "installing the harness with dev, gpu and data extras"
+  uv pip install --python "$PY" -e ".[dev,gpu,data]"
+  log "pinning inspect-ai for the LiveBench package"
+  uv pip install --python "$PY" "inspect-ai==0.3.295"
   log "installing inspect_evals/livebench from git"
   uv pip install --python "$PY" \
     "git+https://github.com/UKGovernmentBEIS/inspect_evals.git#subdirectory=packages/livebench"
@@ -92,7 +96,7 @@ for name in (
     "torch",
     "transformers",
     "inspect-ai",
-    "livebench",
+    "inspect-evals-livebench",
     "datasets",
     "openai",
     "pynvml",

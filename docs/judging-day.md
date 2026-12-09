@@ -13,18 +13,21 @@ concurrency), CUDA 12.x, and `uv`.
 uv venv --python 3.11 .venv
 source .venv/bin/activate
 
-# 2. Install harness + core dependencies
-uv pip install -e ".[dev]"
-uv pip install "vllm>=0.8.5" "transformers>=4.51.0" "safetensors" "pynvml" "datasets" "openai" "inspect-ai" "pydantic>=2" "typer" "pyyaml"
-
-# 3. Install inspect_evals LiveBench package
+# 2. Install the evaluator stack: extras for the harness and the pinned GPU set, then LiveBench,
+#    then restore the datasets/transformers pins the results were produced with
+uv pip install -e ".[dev,gpu,data]"
+uv pip install "inspect-ai==0.3.295"
 uv pip install "git+https://github.com/UKGovernmentBEIS/inspect_evals.git#subdirectory=packages/livebench"
+uv pip install "datasets==3.6.0" "transformers==4.51.3"
 ```
 
-The same sets are available as extras: `gpu = [vllm, transformers, pynvml]` and
-`livebench = [inspect-ai, livebench@git]`, with `datasets` in `data`. The command above is the
-canonical install; the extras mirror it so a single `uv pip install -e ".[dev,gpu,livebench,data]"`
-also works.
+The versions live in `pyproject.toml` extras: `gpu` (the pinned vLLM/torch/transformers/pynvml
+set), `data` (datasets), and `livebench` (inspect-ai plus the LiveBench package). The LiveBench
+package declares `datasets>=4.8.5`, which conflicts with the `datasets==3.6.0` pin every published
+result was produced under, so LiveBench must install after the rest and the pins are restored
+afterwards. `make eval-setup` performs exactly these steps (it runs `colab/setup_colab.sh`, the
+same script the Colab launcher uses), keeping a judging machine and Colab identical. A web or test
+machine needs none of that: `make setup` installs only `.[dev,data]`.
 
 Without activating the venv, every command is also available as `.venv/bin/hackathon-eval`.
 

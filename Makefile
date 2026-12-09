@@ -8,7 +8,7 @@ CHALLENGE_CONFIG ?= configs/challenge.colab-t4.yaml
 
 help:
 	@echo 'targets:'
-	@echo '  setup  create the Python 3.11 environment and install the harness with dev + data extras'
+	@echo '  setup  create the Python 3.11 environment; install the light web/test stack (no GPU)'
 	@echo '  test   run the test suite (no GPU, no network, no model download)'
 	@echo '  lint   ruff check over src, tests, training, tools and colab'
 	@echo '  demo   run the mocked end-to-end pipeline and print where LEADERBOARD.md landed'
@@ -16,17 +16,21 @@ help:
 	@echo '  data-verify  recompute hashes and prove the partitions are disjoint'
 	@echo '  data-push    upload Parquet splits to TRAIN_REPO and HOLDOUT_REPO'
 	@echo '  train-setup  install the training extras (torch, transformers, peft, accelerate)'
+	@echo '  eval-setup  evaluator stack for a GPU machine (runs colab/setup_colab.sh)'
 	@echo '  web    run the web UI; evaluation dispatches to Colab (needs colab CLI auth)'
 
 setup:
 	uv venv --python 3.11 $(VENV)
 	uv pip install --python $(PY) -e ".[dev,data]"
 
+eval-setup:
+	bash colab/setup_colab.sh
+
 test:
 	$(PY) -m pytest
 
 lint:
-	$(VENV)/bin/ruff check src tests training tools colab
+	$(VENV)/bin/ruff check src tests training tools colab web
 
 demo:
 	$(PY) -m hackathon_eval.demo --workdir results/demo

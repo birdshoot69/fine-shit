@@ -995,9 +995,8 @@ class Handler(BaseHTTPRequestHandler):
                 line_limit = int(query.get("lines", ["160"])[0])
             except ValueError:
                 line_limit = 160
-            self.send_json(
-                200, job_log_payload(team_id, str(submission.get("status") or "PENDING"), line_limit)
-            )
+            status = str(submission.get("status") or "PENDING")
+            self.send_json(200, job_log_payload(team_id, status, line_limit))
             return
         if path.startswith("/api/submissions/"):
             team_id = safe_team_id(path.rsplit("/", 1)[-1])
