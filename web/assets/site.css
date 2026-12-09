@@ -28,7 +28,8 @@ a { color: var(--black); text-decoration: underline; text-underline-offset: 2px;
 a:hover { text-decoration-thickness: 2px; }
 h1, h2, h3 { line-height: 1.15; letter-spacing: -0.02em; }
 
-.shell { width: min(1080px, calc(100% - 40px)); margin: 0 auto; }
+/* Centered column: 8px side gutters below 1120px; above, 20% of the slack past a 1080px column. */
+.shell { width: min(calc(60% + 432px), calc(100% - 16px)); margin: 0 auto; }
 
 /* Header */
 .sticky-top {
@@ -340,7 +341,7 @@ footer a:hover { text-decoration: underline; }
   .submit-layout { grid-template-columns: 1fr; }
 }
 @media (max-width: 560px) {
-  .shell { width: min(100% - 24px, 1080px); }
+  .shell { width: calc(100% - 9.6px); }
   .site-header .shell { align-items: flex-start; flex-direction: column; padding: 10px 0; gap: 6px; }
   main { padding: 26px 0 48px; }
   .stats { grid-template-columns: 1fr; }
