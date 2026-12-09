@@ -191,16 +191,12 @@ def run_sanity(
     client = client if client is not None else build_client(base_url, config)
 
     for index in range(cfg.warmup_requests):
-        if progress is not None:
-            progress(f"warm-up {index + 1}/{cfg.warmup_requests}")
         _complete(client, team_id, WARMUP_PROMPT, config, system_prompt)
+        if progress is not None:
+            progress(f"warm-up {index + 1}/{cfg.warmup_requests} done")
 
     traces: list[dict[str, Any]] = []
     for index, sample in enumerate(selected):
-        if progress is not None and (
-            index == 0 or (index + 1) % 5 == 0 or index + 1 == len(selected)
-        ):
-            progress(f"{index + 1}/{len(selected)} examples")
         started = clock()
         response = _complete(client, team_id, build_prompt(sample), config, system_prompt)
         elapsed = max(clock() - started, 1e-9)
@@ -225,6 +221,13 @@ def run_sanity(
                 "correct": verdict.compliant and verdict.answer == sample.answer,
             }
         )
+        if progress is not None:
+            correct = verdict.compliant and verdict.answer == sample.answer
+            progress(
+                f"{index + 1}/{len(selected)} requests · {tokens} tok · "
+                f"{elapsed:.2f}s · answer {verdict.answer or '?'} · "
+                f"{'correct' if correct else 'wrong'}"
+            )
 
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)

@@ -185,10 +185,6 @@ def run_holdout(
 
     traces: list[dict[str, Any]] = []
     for index, item in enumerate(selected):
-        if progress is not None and (
-            index == 0 or (index + 1) % 5 == 0 or index + 1 == len(selected)
-        ):
-            progress(f"{index + 1}/{len(selected)} examples")
         handle = _complete(client, team_id, item.prompt, config, system_prompt)
         text = handle.choices[0].message.content or ""
         passed, reason = verify(item, text)
@@ -202,6 +198,11 @@ def run_holdout(
                 "reason": reason,
             }
         )
+        if progress is not None:
+            passed_so_far = sum(1 for trace in traces if trace["passed"])
+            progress(
+                f"{index + 1}/{len(selected)} requests · {passed_so_far} passed"
+            )
 
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)

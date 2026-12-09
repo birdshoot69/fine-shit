@@ -45,6 +45,7 @@ def build_inspect_command(
     config: ChallengeConfig,
     log_dir: Path | str,
     smoke_test: bool = False,
+    display: str | None = None,
 ) -> list[str]:
     """The exact ``inspect eval inspect_evals/livebench`` invocation of SPEC.md §4.3."""
     livebench = config.benchmarks.livebench
@@ -75,6 +76,8 @@ def build_inspect_command(
     ]
     if smoke_test:
         command += ["--limit", str(SMOKE_LIVEBENCH_ITEMS)]
+    if display is not None:
+        command += ["--display", display]
     return command
 
 
@@ -234,11 +237,17 @@ def run_category(
     exec_: Callable[..., Any] = subprocess.run,
     timeout_sec: float = DEFAULT_CATEGORY_TIMEOUT_SEC,
     stream: bool = False,
+    display: str | None = None,
 ) -> CategoryScore:
     log_dir = Path(output_dir) / "inspect_logs" / category
     log_dir.mkdir(parents=True, exist_ok=True)
     command = build_inspect_command(
-        team_id=team_id, category=category, config=config, log_dir=log_dir, smoke_test=smoke_test
+        team_id=team_id,
+        category=category,
+        config=config,
+        log_dir=log_dir,
+        smoke_test=smoke_test,
+        display=display,
     )
     environment = dict(os.environ)
     environment["VLLM_BASE_URL"] = f"http://{config.vllm.host}:{config.vllm.port}/v1"
@@ -250,6 +259,7 @@ def run_category(
             text=True,
             env=environment,
             timeout=timeout_sec,
+            **({"stderr": subprocess.STDOUT} if stream else {}),
         )
     except subprocess.TimeoutExpired:
         return CategoryScore(category, None, 0, None, f"timeout after {timeout_sec:g}s")
@@ -340,8 +350,14 @@ def run_livebench(
                 holdout_ids=set(holdout[category]) if holdout is not None else None,
                 exec_=exec_,
                 stream=progress is not None,
+                display="plain" if progress is not None else None,
             )
         )
+        if progress is not None:
+            progress(
+                f"{category} finished · {results[-1].samples} samples · "
+                f"score {results[-1].score}"
+            )
     scores = [result.score for result in results]
     complete = len(scores) == len(results) and all(score is not None for score in scores)
     return {

@@ -97,11 +97,11 @@ def _challenge(path: Path | None) -> ChallengeConfig:
 
 
 def _stage(message: str) -> None:
-    typer.echo(f"[stage] {message}", err=True)
+    print(f"[stage] {message}", flush=True)
 
 
 def _progress(message: str) -> None:
-    typer.echo(f"[progress] {message}", err=True)
+    print(f"[progress] {message}", flush=True)
 
 
 def _record_error(
