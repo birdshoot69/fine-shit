@@ -12,10 +12,6 @@ const uploadFields = document.getElementById("upload-fields");
 const hfLink = document.getElementById("hf-link");
 const promptInput = document.getElementById("system-prompt");
 const promptCount = document.getElementById("prompt-count");
-const pendingCount = document.getElementById("pending-count");
-const liveLogCard = document.getElementById("live-log-card");
-const liveLogStage = document.getElementById("live-log-stage");
-const liveLogLines = document.getElementById("live-log-lines");
 const submitButton = form.querySelector('button[type="submit"]');
 
 let selectedFiles = [];
@@ -164,36 +160,9 @@ function validate(values, files) {
   return errors;
 }
 
-async function refreshCounts() {
-  try {
-    const data = await api.get("/api/leaderboard");
-    pendingCount.textContent = `${data.counts.pending} pending · ${data.counts.scored} scored`;
-  } catch {
-    pendingCount.textContent = "Backend unavailable";
-  }
-}
-
 function stopPolling() {
   if (pollTimer) window.clearInterval(pollTimer);
   pollTimer = null;
-}
-
-async function refreshLiveLog(teamId) {
-  try {
-    const data = await api.get(
-      `/api/submissions/${encodeURIComponent(teamId)}/log?lines=160`,
-    );
-    liveLogCard.hidden = false;
-    liveLogStage.textContent = data.stage || "Waiting";
-    const nearBottom =
-      liveLogLines.scrollHeight - liveLogLines.scrollTop - liveLogLines.clientHeight < 30;
-    liveLogLines.textContent = (data.lines || []).join("\n") || "No log output yet.";
-    if (nearBottom) liveLogLines.scrollTop = liveLogLines.scrollHeight;
-  } catch (error) {
-    liveLogCard.hidden = false;
-    liveLogStage.textContent = "Could not load the run log";
-    liveLogLines.textContent = String(error.message || error);
-  }
 }
 
 function startPolling(teamId) {
@@ -228,8 +197,6 @@ function startPolling(teamId) {
       } else {
         setStatus("info", `Status: ${escapeHtml(state)}. <a href="leaderboard.html">Open the leaderboard</a>.`);
       }
-      await refreshLiveLog(teamId);
-      refreshCounts();
     } catch (error) {
       stopPolling();
       setStatus("error", escapeHtml(error.message || String(error)));
@@ -271,8 +238,6 @@ form.querySelector('button[type="reset"]')?.addEventListener("click", () => {
   stopPolling();
   status.className = "form-status";
   status.textContent = "";
-  liveLogCard.hidden = true;
-  liveLogLines.textContent = "";
 });
 
 form.addEventListener("reset", () => {
@@ -327,7 +292,6 @@ form.addEventListener("submit", async (event) => {
     setStatus("info", `Submitted <span class="mono">${escapeHtml(result.team_id)}</span>. Validation is running…`);
     toast.success("Submission accepted", { description: `${result.team_id} is being validated.` });
     form.reset();
-    await refreshCounts();
     startPolling(result.team_id);
   } catch (error) {
     setStatus("error", escapeHtml(error.message || String(error)));
@@ -338,4 +302,3 @@ form.addEventListener("submit", async (event) => {
 });
 
 updateVisibility();
-refreshCounts();

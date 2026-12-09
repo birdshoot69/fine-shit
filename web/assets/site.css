@@ -129,16 +129,7 @@ h3 { margin: 0 0 6px; font-size: 1rem; font-weight: 700; }
   border: 1px solid var(--line);
   padding: 18px;
 }
-.submit-layout > * { min-width: 0; }
 .card p:last-child { margin-bottom: 0; }
-
-.callout {
-  border-left: 4px solid var(--black);
-  background: var(--surface-2);
-  padding: 12px 14px;
-  color: var(--ink);
-  font-size: 0.88rem;
-}
 .spec-list { margin: 8px 0 0; }
 .spec-list > div {
   display: grid;
@@ -320,11 +311,6 @@ td.score { font-weight: 700; }
 .empty { padding: 28px; text-align: center; color: var(--muted); font-size: 0.88rem; }
 
 /* Submission page */
-.submit-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(260px, 0.55fr); gap: 18px; align-items: start; }
-.submit-aside { display: grid; gap: 12px; }
-.checklist { margin: 6px 0 0; padding-left: 18px; color: var(--ink); font-size: 0.86rem; }
-.checklist li + li { margin-top: 6px; }
-.mini-stat { margin-top: 12px; padding: 9px 10px; border: 1px solid var(--line); background: var(--white); font-size: 0.84rem; font-weight: 700; }
 [hidden] { display: none !important; }
 
 /* Footer */
@@ -338,7 +324,6 @@ footer a:hover { text-decoration: underline; }
   .spec-list > div { grid-template-columns: 1fr; gap: 2px; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .section-head { align-items: start; flex-direction: column; }
-  .submit-layout { grid-template-columns: 1fr; }
 }
 @media (max-width: 560px) {
   .shell { width: calc(100% - 9.6px); }
