@@ -45,7 +45,6 @@ MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", str(10 * 1024**3)))
 TEAM_RE = re.compile(r"^[a-z0-9_]+$")
 REVISION_RE = re.compile(r"^[0-9a-f]{7,40}$")
 SUBMISSION_TYPES = {"merged_hf", "local_weights", "lora_adapter"}
-LOCAL_TYPES = {"local_weights", "lora_adapter"}
 ACTIVE_STATUSES = {"PENDING", "CHECKING", "RUNNING", "QUEUED", "VALIDATED"}
 
 _jobs: dict[str, str] = {}

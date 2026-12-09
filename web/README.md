@@ -52,7 +52,7 @@ profile cannot start vLLM on Turing.
 
 ## Files
 
-- `index.html` — rules, scoring, and run order.
+- `index.html` — rules, datasets, and scoring.
 - `submit.html` — team name, Hugging Face link or weight upload, and a complete/LoRA toggle.
 - `leaderboard.html` — scored table and the validation/evaluation queue.
 - `assets/` — styles, API helper, page scripts.
