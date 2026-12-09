@@ -38,6 +38,16 @@ make web
   evaluation starts automatically after validation and runs on Colab.
 - `DELETE /api/submissions/<team>` removes the database row, the run directory, and
   `submissions/<team>/`; it refuses while validation or a Colab evaluation is running.
+- Interruptions and retries: each in-flight job records the owning server process. On start,
+  a server re-queues jobs whose owner is gone (a genuine crash or machine restart) and leaves
+  jobs owned by another running instance untouched, so starting a second server instance no
+  longer resets a live run. Re-queued submissions re-validate and re-evaluate automatically,
+  and transient Colab failures (no results archive, pipeline died before a result file) are
+  retried within the same budget: `EVAL_MAX_ATTEMPTS` attempts in total per submission
+  (default 3, i.e. one run plus two retries) with an escalating pause between attempts
+  (`EVAL_RETRY_DELAY_SEC`, default 30). A run that produced a result is never retried, even
+  when that result records a failure. `attempts`, `job_started_at` and a live `elapsed_sec`
+  are exposed on the submission API rows; the run-details dialog shows them.
 - `GET /api/leaderboard` returns scored results, failures, the queue, and the baseline.
 - `GET /api/submissions/<team>/log` returns the stage and the tail of the active Colab job log.
   The leaderboard opens it in a live-updating dialog when a queue row is clicked; the submit page

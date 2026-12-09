@@ -352,13 +352,146 @@ def test_static_server_never_serves_web_data(server, tmp_path, monkeypatch):
     assert allowed.wfile.getvalue() == b"index"
 
 
-def test_init_db_resets_stale_active_statuses(server):
+def test_recovery_requeues_a_row_whose_owner_died(server, monkeypatch):
     server.upsert_submission({**submission_payload(server, "team_test"), "status": "RUNNING"})
+    started = []
+    monkeypatch.setattr(server, "start_job", lambda team: started.append(team) or True)
 
-    server.init_db()
+    teams = server.recover_interrupted_jobs(requeue=False)
 
-    assert server.read_submission("team_test")["status"] == "PENDING"
-    assert "restarted" in server.read_submission("team_test")["detail"]
+    assert teams == ["team_test"]
+    assert started == []
+    submission = server.read_submission("team_test")
+    assert submission["status"] == "PENDING"
+    assert "restarted" in submission["detail"]
+    assert submission["attempts"] == 0
+
+
+def test_recovery_dispatches_requeued_teams_when_asked(server, monkeypatch):
+    server.upsert_submission({**submission_payload(server, "team_test"), "status": "RUNNING"})
+    started = []
+    monkeypatch.setattr(server, "start_job", lambda team: started.append(team) or True)
+
+    assert server.recover_interrupted_jobs() == ["team_test"]
+    assert started == ["team_test"]
+
+
+def test_recovery_leaves_jobs_owned_by_a_live_process(server):
+    server.upsert_submission(submission_payload(server, "team_test"))
+    server.set_status("team_test", "RUNNING", "Colab evaluation running", owner=True)
+
+    teams = server.recover_interrupted_jobs(requeue=False)
+
+    assert teams == []
+    assert server.read_submission("team_test")["status"] == "RUNNING"
+
+
+def test_recovery_records_an_error_once_the_budget_is_spent(server):
+    server.upsert_submission(submission_payload(server, "team_test"))
+    server.set_status("team_test", "RUNNING", "running", attempt=server.MAX_COLAB_ATTEMPTS)
+
+    teams = server.recover_interrupted_jobs(requeue=False)
+
+    assert teams == []
+    submission = server.read_submission("team_test")
+    assert submission["status"] == "ERROR"
+    assert "re-check manually" in submission["detail"]
+
+
+def test_recovery_heals_a_legacy_restart_row_and_ignores_fresh_pending(server):
+    server.upsert_submission(submission_payload(server, "fresh_team"))
+    server.upsert_submission(submission_payload(server, "legacy_team"))
+    server.set_status("legacy_team", "PENDING", server.RESTART_DETAIL)
+
+    teams = server.recover_interrupted_jobs(requeue=False)
+
+    assert teams == ["legacy_team"]
+    assert server.read_submission("fresh_team")["status"] == "PENDING"
+
+
+def test_colab_job_retries_transient_failures_then_succeeds(server, monkeypatch):
+    team = "team_test"
+    server.upsert_submission(submission_payload(server, team))
+    monkeypatch.setattr(server, "MAX_COLAB_ATTEMPTS", 3)
+    monkeypatch.setattr(server, "RETRY_DELAY_SEC", 0)
+    monkeypatch.setattr(server, "sync_submission_ref", lambda _team: ("c" * 40, "branch"))
+    monkeypatch.setattr(
+        server,
+        "_git",
+        lambda *arguments, env=None: subprocess.CompletedProcess(arguments, 0, "", ""),
+    )
+    runs = {"count": 0}
+
+    def fake_run(team_id, commit, branch):
+        runs["count"] += 1
+        if runs["count"] < 3:
+            raise RuntimeError("the Colab run produced no results archive: boom")
+        source = server.RESULTS_DIR / "colab-src"
+        (source / "runs" / team).mkdir(parents=True, exist_ok=True)
+        (source / "runs" / team / "result.json").write_text(
+            json.dumps(result_payload(team)), encoding="utf-8"
+        )
+        return source, Path("unused.log")
+
+    monkeypatch.setattr(server, "run_colab_for_team", fake_run)
+
+    server.run_colab_job(team)
+
+    assert runs["count"] == 3
+    submission = server.read_submission(team)
+    assert submission["status"] == "SUCCESS"
+    assert submission["attempts"] == 3
+    assert "Colab evaluation finished" in submission["detail"]
+
+
+def test_colab_job_records_an_error_after_exhausting_attempts(server, monkeypatch):
+    team = "team_test"
+    server.upsert_submission(submission_payload(server, team))
+    monkeypatch.setattr(server, "MAX_COLAB_ATTEMPTS", 2)
+    monkeypatch.setattr(server, "RETRY_DELAY_SEC", 0)
+    monkeypatch.setattr(server, "sync_submission_ref", lambda _team: ("c" * 40, "branch"))
+    monkeypatch.setattr(
+        server,
+        "_git",
+        lambda *arguments, env=None: subprocess.CompletedProcess(arguments, 0, "", ""),
+    )
+    runs = {"count": 0}
+
+    def fake_run(_team, _commit, _branch):
+        runs["count"] += 1
+        raise RuntimeError("the Colab run produced no results archive: boom")
+
+    monkeypatch.setattr(server, "run_colab_for_team", fake_run)
+
+    server.run_colab_job(team)
+
+    assert runs["count"] == 2
+    submission = server.read_submission(team)
+    assert submission["status"] == "ERROR"
+    assert submission["attempts"] == 2
+    assert "no results archive" in submission["detail"]
+
+
+def test_upsert_result_keeps_a_recorded_detail_when_the_file_has_none(server):
+    team = "team_test"
+    server.upsert_submission(submission_payload(server, team))
+    server.set_status(team, "SUCCESS", "Colab evaluation finished")
+
+    server.upsert_result(team, result_payload(team))
+
+    assert server.read_submission(team)["detail"] == "Colab evaluation finished"
+
+
+def test_submission_reports_attempts_and_elapsed(server):
+    server.upsert_submission(submission_payload(server, "team_test"))
+    server.set_status("team_test", "RUNNING", "running", owner=True, attempt=2)
+
+    submission = server.read_submission("team_test")
+
+    assert submission["attempts"] == 2
+    assert submission["job_owner"] == server.INSTANCE_TOKEN
+    assert submission["elapsed_sec"] is not None
+    assert submission["elapsed_sec"] >= 0
 
 
 def test_job_log_payload_strips_ansi_and_reports_progress(server):
