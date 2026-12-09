@@ -2,7 +2,7 @@ VENV ?= .venv
 PY := $(VENV)/bin/python
 TRAIN_REPO ?=
 HOLDOUT_REPO ?=
-CHALLENGE_CONFIG ?= configs/challenge.yaml
+CHALLENGE_CONFIG ?= configs/challenge.colab-t4.yaml
 
 .PHONY: help setup test lint demo data data-verify data-push train-setup web clean
 
@@ -16,7 +16,7 @@ help:
 	@echo '  data-verify  recompute hashes and prove the partitions are disjoint'
 	@echo '  data-push    upload Parquet splits to TRAIN_REPO and HOLDOUT_REPO'
 	@echo '  train-setup  install the training extras (torch, transformers, peft, accelerate)'
-	@echo '  web    run the web UI on http://127.0.0.1:8080 (CHALLENGE_CONFIG=... on a T4)'
+	@echo '  web    run the web UI; evaluation dispatches to Colab (needs colab CLI auth)'
 
 setup:
 	uv venv --python 3.11 $(VENV)

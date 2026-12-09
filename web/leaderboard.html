@@ -41,9 +41,11 @@
       <p class="eyebrow">Leaderboard</p>
       <h1 style="font-size:clamp(2rem,4vw,3.1rem)">Leaderboard</h1>
       <p class="lead" id="data-note">Scores are imported from <span class="mono">results/runs/*/result.json</span>.</p>
+      <p class="small muted">Evaluation runs on Colab. Commit and push submissions, then run the T4 batch.</p>
     </div>
     <div class="actions" style="margin-top:0">
-      <a class="btn primary" href="submit.html">Submit a model</a>
+      <button type="button" class="btn primary" id="run-colab">Run Colab evaluation</button>
+      <a class="btn" href="submit.html">Submit a model</a>
     </div>
   </div>
 </section>

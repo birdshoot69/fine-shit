@@ -186,8 +186,8 @@ function startPolling(teamId) {
       if (state === "CHECKING") {
         setStatus("info", `Checking <span class="mono">${escapeHtml(teamId)}</span> with the harness…`);
       } else if (state === "VALIDATED") {
-        setStatus("ok", `Validation passed for <span class="mono">${escapeHtml(teamId)}</span>. The submission is ready for evaluation. <a href="leaderboard.html">Open the leaderboard</a>.`);
-        toast.success("Validation passed", { description: `${teamId} is ready for evaluation.` });
+        setStatus("ok", `Validation passed for <span class="mono">${escapeHtml(teamId)}</span>. The submission is ready for Colab evaluation. <a href="leaderboard.html">Open the leaderboard</a>.`);
+        toast.success("Validation passed", { description: `${teamId} is ready for Colab evaluation.` });
         stopPolling();
       } else if (state === "FAILED_VALIDATION" || state === "ERROR") {
         setStatus("error", `Validation failed for <span class="mono">${escapeHtml(teamId)}</span>: ${escapeHtml(submission?.detail || "see results")}.`);

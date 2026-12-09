@@ -34,14 +34,15 @@ accelerate). The optional web UI needs only the core install.
 ## Collecting submissions
 
 `make web` serves the submission and leaderboard UI at `http://127.0.0.1:8080`. The backend writes
-`submissions/<team>/submission.yaml`, saves uploaded weights next to it, runs the validator in the
-background, and imports `results/runs/*/result.json` into its SQLite leaderboard. The judging pass
-only reads the resulting `submissions/` tree; manifests collected any other way work the same.
+`submissions/<team>/submission.yaml`, saves uploaded weights next to it, and runs the CPU-only
+validator. **Evaluation is Colab-only**: commit and push the submissions, then click **Run Colab
+evaluation**. The backend runs `colab/run_on_colab.sh`, which computes the full T4 holdout baseline
+and evaluates every submission in the same Colab session, then imports the downloaded results into
+the leaderboard. The local server never starts vLLM and needs no GPU.
 
-On a T4, start it with `CHALLENGE_CONFIG=configs/challenge.colab-t4.yaml make web`; the default
-bfloat16 profile cannot start vLLM on Turing. Complete local weight uploads must include the
-tokenizer files (`tokenizer_config.json` and `tokenizer.json`), because vLLM serves the uploaded
-directory directly.
+The Colab dispatcher needs the `colab` CLI installed and authenticated, a pushed `HEAD`, and every
+submission manifest tracked in git. Complete local weight uploads must include the tokenizer files
+(`tokenizer_config.json` and `tokenizer.json`), because vLLM serves the uploaded directory directly.
 
 ## Running on Colab (T4, 16 GB)
 

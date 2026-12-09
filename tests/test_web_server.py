@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -209,7 +210,7 @@ def test_check_keeps_a_scored_result(server, monkeypatch):
         server, "job_command", lambda action, team_id: [sys.executable, "-c", "pass"]
     )
 
-    server.run_job(team, "check")
+    server.run_job(team)
 
     assert result_path.is_file()
     assert server.read_result(team)["status"] == "SUCCESS"
@@ -229,7 +230,7 @@ def test_check_clears_a_stale_validation_failure(server, monkeypatch):
         server, "job_command", lambda action, team_id: [sys.executable, "-c", "pass"]
     )
 
-    server.run_job(team, "check")
+    server.run_job(team)
 
     assert not result_path.exists()
     assert server.read_result(team) is None
@@ -290,25 +291,35 @@ def test_delete_refuses_while_a_job_is_running(server):
 
 
 def test_start_job_refuses_a_submission_that_does_not_exist(server):
-    assert server.start_job("missing", "check") is False
+    assert server.start_job("missing") is False
     assert "missing" not in server._jobs
 
 
-def test_smoke_baseline_uses_smoke_evaluation(server):
-    baseline_path = server.RESULTS_DIR / "baseline.json"
-    baseline_path.parent.mkdir(parents=True)
-    baseline_path.write_text(json.dumps({"smoke_test": True}), encoding="utf-8")
-    assert server.evaluation_baseline_error() is None
-    assert server.baseline_is_smoke() is True
-    assert "--smoke-test" in server.job_command("evaluate", "team_test")
+def test_colab_preflight_reports_a_missing_cli(server, monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    assert "Colab CLI" in server.colab_preflight_error()
 
-    baseline_path.write_text(json.dumps({"smoke_test": False}), encoding="utf-8")
-    assert server.evaluation_baseline_error() is None
-    assert server.baseline_is_smoke() is False
-    assert "--smoke-test" not in server.job_command("evaluate", "team_test")
 
-    baseline_path.unlink()
-    assert server.evaluation_baseline_error() is not None
+def test_colab_preflight_requires_a_tracked_submission(server, monkeypatch):
+    (server.SUBMISSIONS_DIR / "team_test").mkdir(parents=True)
+    (server.SUBMISSIONS_DIR / "team_test" / "submission.yaml").write_text(
+        "display_name: Team\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(server.shutil, "which", lambda name: "/usr/bin/colab")
+
+    def fake_git(*arguments):
+        if arguments[:2] == ("rev-parse", "HEAD"):
+            return subprocess.CompletedProcess(arguments, 0, "abc123\n", "")
+        if arguments[:3] == ("branch", "-r", "--contains"):
+            return subprocess.CompletedProcess(arguments, 0, "  origin/main\n", "")
+        if arguments[:3] == ("status", "--porcelain", "--untracked-files=no"):
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        if arguments[:2] == ("ls-files", "--error-unmatch"):
+            return subprocess.CompletedProcess(arguments, 1, "", "not tracked")
+        raise AssertionError(arguments)
+
+    monkeypatch.setattr(server, "_git", fake_git)
+    assert "not tracked" in server.colab_preflight_error()
 
 
 def test_static_server_never_serves_web_data(server, tmp_path, monkeypatch):

@@ -23,7 +23,6 @@ function actionButtons(teamId) {
   const id = escapeHtml(teamId);
   return `<div class="row-actions">
     <button type="button" class="text-button" data-action="check" data-team="${id}">Check</button>
-    <button type="button" class="text-button" data-action="evaluate" data-team="${id}">Evaluate</button>
     <button type="button" class="text-button" data-action="remove" data-team="${id}">Remove</button>
   </div>`;
 }
@@ -294,14 +293,12 @@ async function handleAction(event) {
       if (!window.confirm(`Remove ${teamId} and its uploaded files?`)) return;
       await api.delete(`/api/submissions/${encodeURIComponent(teamId)}`);
       toast.success("Submission removed", { description: teamId });
-    } else {
-      const response = await api.post(`/api/submissions/${encodeURIComponent(teamId)}/${action}`);
+    } else if (action === "check") {
+      const response = await api.post(`/api/submissions/${encodeURIComponent(teamId)}/check`);
       if (response?.status === "BUSY") {
         toast.info("A job is already running", { description: teamId });
       } else {
-        toast.info(action === "check" ? "Validation started" : "Evaluation started", {
-          description: teamId,
-        });
+        toast.info("Validation started", { description: teamId });
       }
     }
     await load();
@@ -315,6 +312,28 @@ async function handleAction(event) {
 
 queueBody.addEventListener("click", handleAction);
 body.addEventListener("click", handleAction);
+
+const runColabButton = document.getElementById("run-colab");
+runColabButton?.addEventListener("click", async () => {
+  runColabButton.disabled = true;
+  try {
+    const response = await api.post("/api/colab/evaluate");
+    if (response?.status === "BUSY") {
+      toast.info("A Colab evaluation is already running");
+    } else {
+      toast.success("Colab evaluation started", {
+        description: "The T4 baseline and batch are running on Colab.",
+      });
+    }
+    await load();
+  } catch (error) {
+    toast.error("Could not start Colab evaluation", {
+      description: error.message || String(error),
+    });
+  } finally {
+    runColabButton.disabled = false;
+  }
+});
 
 search.addEventListener("input", renderScored);
 techniqueFilter.addEventListener("valuechange", (event) => {
