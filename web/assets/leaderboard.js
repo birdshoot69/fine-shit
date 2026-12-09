@@ -207,7 +207,7 @@ async function refreshRunLog() {
     );
     document.getElementById("run-log-title").textContent = `Run log · ${runLogTeam}`;
     document.getElementById("run-log-subtitle").textContent = data.log
-      ? `${data.log} · refreshed automatically while the run is active`
+      ? `${data.log} · ${data.active ? "refreshing while the run is active" : "final log"}`
       : "No log file yet.";
     setRunLogBadge(data.status, data.active);
     document.getElementById("run-log-stage").textContent = data.stage || "Waiting";

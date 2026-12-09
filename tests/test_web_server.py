@@ -387,3 +387,13 @@ def test_job_log_payload_falls_back_to_the_section_and_status(server):
     assert server.job_log_payload("team_test", "RUNNING")["stage"] == "Running the submitted model"
     assert server.job_log_payload("team_test", "SUCCESS")["stage"] == "Completed"
     assert server.job_log_payload("missing", "QUEUED")["stage"] == "Queued for Colab"
+
+
+def test_job_log_payload_prefers_the_latest_section(server):
+    jobs = server.DATA_DIR / "jobs"
+    jobs.mkdir(parents=True)
+    (jobs / "team_test-colab-20260101T000000Z.log").write_text(
+        "== evaluating team_test\n[progress] MMLU 30/30 examples\n== leaderboard\n",
+        encoding="utf-8",
+    )
+    assert server.job_log_payload("team_test", "RUNNING")["stage"] == "Writing the leaderboard"

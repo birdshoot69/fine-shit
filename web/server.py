@@ -400,9 +400,6 @@ def latest_job_log(team_id: str) -> Path | None:
 
 def _run_stage(status: str, lines: list[str]) -> str:
     """The most specific stage visible in the log, falling back to the status."""
-    for line in reversed(lines):
-        if line.startswith("[stage]") or line.startswith("[progress]"):
-            return line.split("]", 1)[1].strip()
     terminal = {
         "SUCCESS": "Completed",
         "FAILED_VALIDATION": "Validation failed",
@@ -416,6 +413,7 @@ def _run_stage(status: str, lines: list[str]) -> str:
     sections = {
         "== packaging results": "Packaging results",
         "== writing the leaderboard": "Writing the leaderboard",
+        "== leaderboard": "Writing the leaderboard",
         "== evaluating ": "Running the submitted model",
         "== full holdout baseline": "Running the baseline",
         "== validating submissions": "Validating submissions",
@@ -426,6 +424,8 @@ def _run_stage(status: str, lines: list[str]) -> str:
         "== cloning": "Cloning the repository",
     }
     for line in reversed(lines):
+        if line.startswith("[stage]") or line.startswith("[progress]"):
+            return line.split("]", 1)[1].strip()
         for marker, stage in sections.items():
             if line.startswith(marker):
                 return stage
