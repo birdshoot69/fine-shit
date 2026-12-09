@@ -228,5 +228,9 @@ downloads the results archive. See [docs/judging-day.md](docs/judging-day.md).
 ## Web UI
 
 `make web` serves the submission and leaderboard UI at `http://127.0.0.1:8080`. It writes
-`submissions/<team>/submission.yaml`, launches `hackathon-eval validate`, and imports
-`results/runs/*/result.json` into the leaderboard. See [web/README.md](web/README.md).
+`submissions/<team>/submission.yaml`, runs the CPU-only validator, and imports
+`results/runs/*/result.json` into the leaderboard. **Evaluation is Colab-only and automatic**: when
+validation passes, the backend syncs that submission to a temporary git ref, runs the full T4
+baseline + submission pipeline, and displays the result directly on the leaderboard. Click a queue
+row to see its live stage and log, including per-example progress. The local server never runs vLLM.
+See [web/README.md](web/README.md).

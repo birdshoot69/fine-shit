@@ -13,6 +13,9 @@ const hfLink = document.getElementById("hf-link");
 const promptInput = document.getElementById("system-prompt");
 const promptCount = document.getElementById("prompt-count");
 const pendingCount = document.getElementById("pending-count");
+const liveLogCard = document.getElementById("live-log-card");
+const liveLogStage = document.getElementById("live-log-stage");
+const liveLogLines = document.getElementById("live-log-lines");
 const submitButton = form.querySelector('button[type="submit"]');
 
 let selectedFiles = [];
@@ -175,6 +178,24 @@ function stopPolling() {
   pollTimer = null;
 }
 
+async function refreshLiveLog(teamId) {
+  try {
+    const data = await api.get(
+      `/api/submissions/${encodeURIComponent(teamId)}/log?lines=160`,
+    );
+    liveLogCard.hidden = false;
+    liveLogStage.textContent = data.stage || "Waiting";
+    const nearBottom =
+      liveLogLines.scrollHeight - liveLogLines.scrollTop - liveLogLines.clientHeight < 30;
+    liveLogLines.textContent = (data.lines || []).join("\n") || "No log output yet.";
+    if (nearBottom) liveLogLines.scrollTop = liveLogLines.scrollHeight;
+  } catch (error) {
+    liveLogCard.hidden = false;
+    liveLogStage.textContent = "Could not load the run log";
+    liveLogLines.textContent = String(error.message || error);
+  }
+}
+
 function startPolling(teamId) {
   stopPolling();
   const poll = async () => {
@@ -184,27 +205,30 @@ function startPolling(teamId) {
       const result = data.result;
       const state = submission?.status || "PENDING";
       if (state === "CHECKING") {
-        setStatus("info", `Checking <span class="mono">${escapeHtml(teamId)}</span> with the harness…`);
+        setStatus("info", `Validating <span class="mono">${escapeHtml(teamId)}</span>…`);
       } else if (state === "VALIDATED") {
-        setStatus("ok", `Validation passed for <span class="mono">${escapeHtml(teamId)}</span>. The submission is ready for evaluation. <a href="leaderboard.html">Open the leaderboard</a>.`);
-        toast.success("Validation passed", { description: `${teamId} is ready for evaluation.` });
-        stopPolling();
-      } else if (state === "FAILED_VALIDATION" || state === "ERROR") {
-        setStatus("error", `Validation failed for <span class="mono">${escapeHtml(teamId)}</span>: ${escapeHtml(submission?.detail || "see results")}.`);
-        toast.error("Validation failed", { description: submission?.detail || "Open the leaderboard for details." });
-        stopPolling();
+        setStatus("info", `Validation passed for <span class="mono">${escapeHtml(teamId)}</span>. Starting the Colab pipeline…`);
+      } else if (state === "PENDING" || state === "QUEUED") {
+        setStatus("info", `Queued for Colab evaluation: <span class="mono">${escapeHtml(teamId)}</span>.`);
       } else if (state === "RUNNING") {
-        setStatus("info", `Evaluation is running for <span class="mono">${escapeHtml(teamId)}</span>. This can take a while.`);
+        setStatus("info", `The Colab pipeline is running for <span class="mono">${escapeHtml(teamId)}</span>. This can take a while.`);
       } else if (state === "SUCCESS") {
         const score = result?.scoring?.composite_score;
         setStatus("ok", `Evaluation complete for <span class="mono">${escapeHtml(teamId)}</span>${score == null ? "" : `: composite ${escapeHtml(String(score))}`}. <a href="leaderboard.html">Open the leaderboard</a>.`);
         toast.success("Evaluation complete", { description: `${teamId} is on the leaderboard.` });
         stopPolling();
-      } else if (state === "PENDING") {
-        setStatus("info", `Queued: <span class="mono">${escapeHtml(teamId)}</span>.`);
+      } else if (state === "FAILED_VALIDATION") {
+        setStatus("error", `Validation failed for <span class="mono">${escapeHtml(teamId)}</span>: ${escapeHtml(submission?.detail || "see results")}.`);
+        toast.error("Validation failed", { description: submission?.detail || "Open the leaderboard for details." });
+        stopPolling();
+      } else if (state === "ERROR" || state === "RUNTIME_ERROR" || state === "SERVER_STARTUP_ERROR" || state === "EVAL_TIMEOUT") {
+        setStatus("error", `Evaluation failed for <span class="mono">${escapeHtml(teamId)}</span>: ${escapeHtml(submission?.detail || "see results")}.`);
+        toast.error("Evaluation failed", { description: submission?.detail || "Open the leaderboard for details." });
+        stopPolling();
       } else {
         setStatus("info", `Status: ${escapeHtml(state)}. <a href="leaderboard.html">Open the leaderboard</a>.`);
       }
+      await refreshLiveLog(teamId);
       refreshCounts();
     } catch (error) {
       stopPolling();
@@ -247,6 +271,8 @@ form.querySelector('button[type="reset"]')?.addEventListener("click", () => {
   stopPolling();
   status.className = "form-status";
   status.textContent = "";
+  liveLogCard.hidden = true;
+  liveLogLines.textContent = "";
 });
 
 form.addEventListener("reset", () => {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -209,7 +210,7 @@ def test_check_keeps_a_scored_result(server, monkeypatch):
         server, "job_command", lambda action, team_id: [sys.executable, "-c", "pass"]
     )
 
-    server.run_job(team, "check")
+    server.run_job(team)
 
     assert result_path.is_file()
     assert server.read_result(team)["status"] == "SUCCESS"
@@ -228,12 +229,15 @@ def test_check_clears_a_stale_validation_failure(server, monkeypatch):
     monkeypatch.setattr(
         server, "job_command", lambda action, team_id: [sys.executable, "-c", "pass"]
     )
+    started = []
+    monkeypatch.setattr(server, "start_colab_submission", lambda team_id: started.append(team_id))
 
-    server.run_job(team, "check")
+    server.run_job(team)
 
     assert not result_path.exists()
     assert server.read_result(team) is None
     assert server.read_submission(team)["status"] == "VALIDATED"
+    assert started == [team]
     board = server.leaderboard_payload()
     assert [row["team_id"] for row in board["pending"]] == [team]
     assert board["failed"] == []
@@ -290,25 +294,25 @@ def test_delete_refuses_while_a_job_is_running(server):
 
 
 def test_start_job_refuses_a_submission_that_does_not_exist(server):
-    assert server.start_job("missing", "check") is False
+    assert server.start_job("missing") is False
     assert "missing" not in server._jobs
 
 
-def test_smoke_baseline_uses_smoke_evaluation(server):
-    baseline_path = server.RESULTS_DIR / "baseline.json"
-    baseline_path.parent.mkdir(parents=True)
-    baseline_path.write_text(json.dumps({"smoke_test": True}), encoding="utf-8")
-    assert server.evaluation_baseline_error() is None
-    assert server.baseline_is_smoke() is True
-    assert "--smoke-test" in server.job_command("evaluate", "team_test")
+def test_colab_available_reports_a_missing_cli(server, monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    assert "Colab CLI" in server.colab_available_error()
 
-    baseline_path.write_text(json.dumps({"smoke_test": False}), encoding="utf-8")
-    assert server.evaluation_baseline_error() is None
-    assert server.baseline_is_smoke() is False
-    assert "--smoke-test" not in server.job_command("evaluate", "team_test")
 
-    baseline_path.unlink()
-    assert server.evaluation_baseline_error() is not None
+def test_colab_available_rejects_uncommitted_server_code(server, monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: "/usr/bin/colab")
+    monkeypatch.setattr(
+        server,
+        "_git",
+        lambda *arguments, env=None: subprocess.CompletedProcess(
+            arguments, 0, " M web/server.py\n", ""
+        ),
+    )
+    assert "commit server code" in server.colab_available_error()
 
 
 def test_static_server_never_serves_web_data(server, tmp_path, monkeypatch):
@@ -355,3 +359,41 @@ def test_init_db_resets_stale_active_statuses(server):
 
     assert server.read_submission("team_test")["status"] == "PENDING"
     assert "restarted" in server.read_submission("team_test")["detail"]
+
+
+def test_job_log_payload_strips_ansi_and_reports_progress(server):
+    jobs = server.DATA_DIR / "jobs"
+    jobs.mkdir(parents=True)
+    (jobs / "team_test-colab-20260101T000000Z.log").write_text(
+        "== full holdout baseline\n"
+        "\x1b[31m[stage] MMLU retention and warm-up\x1b[0m\n"
+        "[progress] MMLU 5/30 examples\n",
+        encoding="utf-8",
+    )
+    payload = server.job_log_payload("team_test", "RUNNING")
+    assert payload["stage"] == "MMLU 5/30 examples"
+    assert payload["lines"][-1] == "[progress] MMLU 5/30 examples"
+    assert all("\x1b" not in line for line in payload["lines"])
+    assert payload["active"] is True
+    assert payload["log"] == "team_test-colab-20260101T000000Z.log"
+
+
+def test_job_log_payload_falls_back_to_the_section_and_status(server):
+    jobs = server.DATA_DIR / "jobs"
+    jobs.mkdir(parents=True)
+    (jobs / "team_test-colab-20260101T000000Z.log").write_text(
+        "== full holdout baseline\n== evaluating team_test\n", encoding="utf-8"
+    )
+    assert server.job_log_payload("team_test", "RUNNING")["stage"] == "Running the submitted model"
+    assert server.job_log_payload("team_test", "SUCCESS")["stage"] == "Completed"
+    assert server.job_log_payload("missing", "QUEUED")["stage"] == "Queued for Colab"
+
+
+def test_job_log_payload_prefers_the_latest_section(server):
+    jobs = server.DATA_DIR / "jobs"
+    jobs.mkdir(parents=True)
+    (jobs / "team_test-colab-20260101T000000Z.log").write_text(
+        "== evaluating team_test\n[progress] MMLU 30/30 examples\n== leaderboard\n",
+        encoding="utf-8",
+    )
+    assert server.job_log_payload("team_test", "RUNNING")["stage"] == "Writing the leaderboard"

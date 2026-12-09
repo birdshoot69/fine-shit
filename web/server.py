@@ -4,11 +4,13 @@
 Serves the static site in ``web/``, stores submissions and imported harness results in a
 server-side SQLite database, and launches the real harness as a subprocess:
 
-- ``hackathon-eval validate`` when a submission is created or re-checked.
-- ``hackathon-eval run`` when an organizer clicks Evaluate.
+- ``hackathon-eval validate`` when a submission is created or re-checked. Validation is CPU-only.
+- ``colab/run_on_colab.sh`` for every validated submission. Evaluation is Colab-only: the
+  backend syncs the submission to a temporary ref and runs the full baseline + submission
+  pipeline on a T4. The local server never runs vLLM or scores a model.
 
-The harness remains the source of truth. This server only moves files, records status, and
-imports ``results/runs/<team>/result.json`` into the leaderboard.
+The harness remains the source of truth. This server moves files, records status, dispatches the
+Colab batch, and imports ``results/runs/<team>/result.json`` into the leaderboard.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import yaml
 
@@ -38,7 +40,9 @@ SUBMISSIONS_DIR = REPO_ROOT / "submissions"
 RESULTS_DIR = REPO_ROOT / "results"
 DATA_DIR = WEB_DIR / "data"
 DB_PATH = Path(os.environ.get("HACKATHON_DB", DATA_DIR / "hackathon.sqlite"))
-CONFIG_PATH = Path(os.environ.get("CHALLENGE_CONFIG", REPO_ROOT / "configs" / "challenge.yaml"))
+CONFIG_PATH = Path(
+    os.environ.get("CHALLENGE_CONFIG", REPO_ROOT / "configs" / "challenge.colab-t4.yaml")
+)
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8080"))
 MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", str(10 * 1024**3)))
@@ -46,10 +50,12 @@ TEAM_RE = re.compile(r"^[a-z0-9_]+$")
 REVISION_RE = re.compile(r"^[0-9a-f]{7,40}$")
 SUBMISSION_TYPES = {"merged_hf", "local_weights", "lora_adapter"}
 ACTIVE_STATUSES = {"PENDING", "CHECKING", "RUNNING", "QUEUED", "VALIDATED"}
+ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 _jobs: dict[str, str] = {}
 _jobs_lock = threading.Lock()
-_eval_lock = threading.Lock()
+_colab_jobs: dict[str, str] = {}
+_colab_lock = threading.Lock()
 
 
 def utc_now() -> str:
@@ -293,20 +299,6 @@ def baseline_payload() -> dict | None:
     return payload if isinstance(payload, dict) else None
 
 
-def evaluation_baseline_error() -> str | None:
-    if baseline_payload() is None:
-        return (
-            "results/baseline.json is missing or unreadable; run hackathon-eval baseline "
-            "on the judging GPU first"
-        )
-    return None
-
-
-def baseline_is_smoke() -> bool:
-    baseline = baseline_payload()
-    return bool(baseline and baseline.get("smoke_test"))
-
-
 def leaderboard_payload() -> dict:
     import_results(refresh_status=False)
     results = read_results()
@@ -377,19 +369,6 @@ def job_command(action: str, team_id: str) -> list[str]:
             "--output-dir",
             str(RESULTS_DIR),
         ]
-    if action == "evaluate":
-        command = base + [
-            "run",
-            team_id,
-            "--force",
-            "--config",
-            str(CONFIG_PATH),
-            "--output-dir",
-            str(RESULTS_DIR),
-        ]
-        if baseline_is_smoke():
-            command.append("--smoke-test")
-        return command
     raise ValueError(f"unknown action {action!r}")
 
 
@@ -399,24 +378,100 @@ def job_log_path(team_id: str, action: str) -> Path:
 
 
 def tail(text: str, limit: int = 1200) -> str:
-    text = text.strip()
+    lines = [line for line in text.splitlines() if line.strip()]
+    filtered = [
+        line
+        for line in lines
+        if "FutureWarning" not in line and not line.lstrip().startswith("import pynvml")
+    ]
+    text = "\n".join(filtered or lines).strip()
     return text[-limit:] if text else ""
 
 
-def run_job(team_id: str, action: str) -> None:
+def latest_job_log(team_id: str) -> Path | None:
+    candidates = sorted(
+        (DATA_DIR / "jobs").glob(f"{team_id}-*.log"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    return candidates[0] if candidates else None
+
+
+def _run_stage(status: str, lines: list[str]) -> str:
+    """The most specific stage visible in the log, falling back to the status."""
+    terminal = {
+        "SUCCESS": "Completed",
+        "FAILED_VALIDATION": "Validation failed",
+        "ERROR": "Failed",
+        "RUNTIME_ERROR": "Evaluation failed",
+        "SERVER_STARTUP_ERROR": "vLLM failed to start",
+        "EVAL_TIMEOUT": "Evaluation timed out",
+    }
+    if status in terminal:
+        return terminal[status]
+    sections = {
+        "== packaging results": "Packaging results",
+        "== writing the leaderboard": "Writing the leaderboard",
+        "== leaderboard": "Writing the leaderboard",
+        "== evaluating ": "Running the submitted model",
+        "== full holdout baseline": "Running the baseline",
+        "== validating submissions": "Validating submissions",
+        "== vLLM load check": "Loading vLLM (warm-up)",
+        "== verifying the split": "Verifying the holdout split",
+        "== setting up": "Installing the pinned runtime",
+        "== runtime gate": "Checking the Colab runtime",
+        "== cloning": "Cloning the repository",
+    }
+    for line in reversed(lines):
+        if line.startswith("[stage]") or line.startswith("[progress]"):
+            return line.split("]", 1)[1].strip()
+        for marker, stage in sections.items():
+            if line.startswith(marker):
+                return stage
+    return {
+        "PENDING": "Waiting",
+        "CHECKING": "Validating the submission",
+        "VALIDATED": "Validation passed",
+        "QUEUED": "Queued for Colab",
+        "RUNNING": "Starting the Colab pipeline",
+    }.get(status, status)
+
+
+def job_log_payload(team_id: str, status: str, line_limit: int = 160) -> dict:
+    path = latest_job_log(team_id)
+    raw = ""
+    updated_at = None
+    if path is not None:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        updated_at = datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(
+            timespec="seconds"
+        )
+    cleaned = ANSI_RE.sub("", raw).replace("\r", "\n")
+    lines = [line.rstrip() for line in cleaned.splitlines() if line.strip()]
+    return {
+        "team_id": team_id,
+        "status": status,
+        "stage": _run_stage(status, lines),
+        "lines": lines[-max(1, min(line_limit, 500)) :],
+        "log": path.name if path is not None else None,
+        "updated_at": updated_at,
+        "active": status in ACTIVE_STATUSES,
+    }
+
+
+def run_job(team_id: str) -> None:
+    """Validate one submission, then start its direct Colab evaluation."""
     result_path = RESULTS_DIR / "runs" / team_id / "result.json"
+    should_evaluate = False
     try:
-        if action == "evaluate" and result_path.exists():
-            result_path.unlink()
-        if action == "check":
-            # A successful validation writes no result file. Clear a stale validation failure
-            # so a fixed submission leaves the failed queue, but never drop a scored result.
-            existing = read_result(team_id)
-            if existing is not None and existing.get("status") == "FAILED_VALIDATION":
-                result_path.unlink(missing_ok=True)
-                delete_result_row(team_id)
-        cmd = job_command(action, team_id)
-        log_path = job_log_path(team_id, action)
+        # A successful validation writes no result file. Clear a stale validation failure
+        # so a fixed submission leaves the failed queue, but never drop a scored result.
+        existing = read_result(team_id)
+        if existing is not None and existing.get("status") == "FAILED_VALIDATION":
+            result_path.unlink(missing_ok=True)
+            delete_result_row(team_id)
+        cmd = job_command("check", team_id)
+        log_path = job_log_path(team_id, "check")
         log_path.parent.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         source = str(REPO_ROOT / "src")
@@ -424,78 +479,215 @@ def run_job(team_id: str, action: str) -> None:
         env["PYTHONPATH"] = source + (
             os.pathsep + existing_pythonpath if existing_pythonpath else ""
         )
-        def invoke():
-            with log_path.open("w", encoding="utf-8") as log:
-                return subprocess.run(
-                    cmd,
-                    cwd=str(REPO_ROOT),
-                    env=env,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    check=False,
-                )
-
-        if action == "evaluate":
-            with _eval_lock:
-                completed = invoke()
+        with log_path.open("w", encoding="utf-8") as log:
+            completed = subprocess.run(
+                cmd,
+                cwd=str(REPO_ROOT),
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                text=True,
+                check=False,
+            )
+        if result_path.exists():
+            import_result_file(result_path)
+            payload = read_result(team_id) or {}
+            status = str(payload.get("status") or "FAILED_VALIDATION")
+            error = payload.get("error") or {}
+            detail = (
+                error.get("summary") or error.get("detail") or error.get("reason")
+                if isinstance(error, dict)
+                else None
+            ) or ("Validation passed" if completed.returncode == 0 else "Validation failed")
+            set_status(team_id, status, detail)
+        elif completed.returncode == 0:
+            set_status(team_id, "VALIDATED", "Validation passed")
+            should_evaluate = True
         else:
-            completed = invoke()
-        if action == "check":
-            if result_path.exists():
-                import_result_file(result_path)
-                payload = read_result(team_id) or {}
-                status = str(payload.get("status") or "FAILED_VALIDATION")
-                error = payload.get("error") or {}
-                detail = (
-                    error.get("summary") or error.get("detail") or error.get("reason")
-                    if isinstance(error, dict)
-                    else None
-                ) or ("Validation passed" if completed.returncode == 0 else "Validation failed")
-                set_status(team_id, status, detail)
-            elif completed.returncode == 0:
-                set_status(team_id, "VALIDATED", "Validation passed")
-            else:
-                log_tail = tail(log_path.read_text(encoding="utf-8"))
-                set_status(
-                    team_id,
-                    "ERROR",
-                    f"Checking script failed (exit {completed.returncode}): {log_tail}",
-                )
-        else:
-            if result_path.exists():
-                import_result_file(result_path)
-                payload = read_result(team_id) or {}
-                error = payload.get("error") or {}
-                detail = (
-                    error.get("summary") or error.get("detail") or error.get("reason")
-                    if isinstance(error, dict)
-                    else None
-                ) or "Evaluation finished"
-                set_status(team_id, str(payload.get("status") or "RUNTIME_ERROR"), detail)
-            else:
-                log_tail = tail(log_path.read_text(encoding="utf-8"))
-                set_status(
-                    team_id,
-                    "ERROR",
-                    f"Evaluation failed (exit {completed.returncode}): {log_tail}",
-                )
+            log_tail = tail(log_path.read_text(encoding="utf-8"))
+            set_status(
+                team_id,
+                "ERROR",
+                f"Validation failed (exit {completed.returncode}): {log_tail}",
+            )
     except Exception as exc:  # noqa: BLE001 - the UI needs a status, not a crash
         set_status(team_id, "ERROR", f"{type(exc).__name__}: {exc}")
     finally:
         with _jobs_lock:
             _jobs.pop(team_id, None)
+    if should_evaluate:
+        start_colab_submission(team_id)
 
 
-def start_job(team_id: str, action: str) -> bool:
+def start_job(team_id: str) -> bool:
     with _jobs_lock:
         if team_id in _jobs:
             return False
         if read_submission(team_id) is None:
             return False
-        _jobs[team_id] = action
-    set_status(team_id, "CHECKING" if action == "check" else "RUNNING", f"{action} started")
-    thread = threading.Thread(target=run_job, args=(team_id, action), daemon=True)
+        _jobs[team_id] = "check"
+    set_status(team_id, "CHECKING", "check started")
+    thread = threading.Thread(target=run_job, args=(team_id,), daemon=True)
+    thread.start()
+    return True
+
+
+def _git(
+    *arguments: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *arguments],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+
+
+def colab_available_error() -> str | None:
+    """Return why direct Colab evaluation cannot start, or None when it can."""
+    if shutil.which("colab") is None:
+        return "the Colab CLI is not installed; install google-colab-cli and authenticate it"
+    status = _git("status", "--porcelain", "--untracked-files=no")
+    if status.returncode != 0:
+        return f"cannot read the worktree status: {status.stderr.strip()}"
+    dirty = [
+        line
+        for line in status.stdout.splitlines()
+        if line.strip()
+        and not line[3:].strip().startswith(("results/", "submissions/"))
+    ]
+    if dirty:
+        return "commit server code changes before running Colab evaluations"
+    return None
+
+
+def sync_submission_ref(team_id: str) -> tuple[str, str]:
+    """Create and push a temporary commit that contains exactly one submission."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    index = DATA_DIR / f"git-index-{team_id}-{stamp}"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    environment = os.environ.copy()
+    environment["GIT_INDEX_FILE"] = str(index)
+    try:
+        read = _git("read-tree", "HEAD", env=environment)
+        if read.returncode != 0:
+            raise RuntimeError(f"git read-tree failed: {read.stderr.strip()}")
+        add = _git("add", "-f", f"submissions/{team_id}", env=environment)
+        if add.returncode != 0:
+            raise RuntimeError(f"git add failed: {add.stderr.strip()}")
+        tree = _git("write-tree", env=environment)
+        if tree.returncode != 0:
+            raise RuntimeError(f"git write-tree failed: {tree.stderr.strip()}")
+        commit = _git(
+            "commit-tree",
+            tree.stdout.strip(),
+            "-p",
+            "HEAD",
+            "-m",
+            f"evaluate {team_id}",
+        )
+        if commit.returncode != 0:
+            raise RuntimeError(f"git commit-tree failed: {commit.stderr.strip()}")
+        commit_sha = commit.stdout.strip()
+        branch = f"eval-{team_id}-{stamp}"
+        pushed = _git("push", "origin", f"{commit_sha}:refs/heads/{branch}")
+        if pushed.returncode != 0:
+            raise RuntimeError(f"git push failed: {pushed.stderr.strip()}")
+        return commit_sha, branch
+    finally:
+        index.unlink(missing_ok=True)
+
+
+def run_colab_for_team(team_id: str, commit: str, branch: str) -> tuple[Path, Path]:
+    """Run baseline + one submission on Colab and return the downloaded results and log."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    session = f"web-{team_id}-{stamp}"
+    log_path = DATA_DIR / "jobs" / f"{team_id}-colab-{stamp}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    environment = os.environ.copy()
+    environment.update(
+        SESSION=session,
+        ALLOW_DIRTY="1",
+        ALLOW_UNPUSHED="1",
+        DOWNLOAD="1",
+        KEEP="0",
+        REF=commit,
+        GPU=environment.get("COLAB_GPU", "T4"),
+        TIMEOUT=environment.get("COLAB_TIMEOUT", "43200"),
+    )
+    with log_path.open("w", encoding="utf-8") as log:
+        subprocess.run(
+            [
+                "bash",
+                str(REPO_ROOT / "colab/run_on_colab.sh"),
+                "--teams",
+                team_id,
+            ],
+            cwd=str(REPO_ROOT),
+            env=environment,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+    source = REPO_ROOT / "results-colab" / session / "results"
+    if not source.is_dir():
+        detail = tail(log_path.read_text(encoding="utf-8"))
+        raise RuntimeError(f"the Colab run produced no results archive: {detail}")
+    return source, log_path
+
+
+def merge_colab_result(team_id: str, source: Path) -> None:
+    result = source / "runs" / team_id / "result.json"
+    if not result.is_file():
+        raise RuntimeError(f"the Colab run produced no result for {team_id}")
+    target = RESULTS_DIR / "runs" / team_id
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source / "runs" / team_id, target, dirs_exist_ok=True)
+    baseline = source / "baseline.json"
+    if baseline.is_file():
+        shutil.copy2(baseline, RESULTS_DIR / "baseline.json")
+    import_result_file(target / "result.json")
+    payload = read_result(team_id) or {}
+    error = payload.get("error") or {}
+    detail = (
+        error.get("summary") or error.get("detail") or error.get("reason")
+        if isinstance(error, dict)
+        else None
+    ) or "Colab evaluation finished"
+    set_status(team_id, str(payload.get("status") or "RUNTIME_ERROR"), detail)
+
+
+def run_colab_job(team_id: str) -> None:
+    branch: str | None = None
+    try:
+        commit, branch = sync_submission_ref(team_id)
+        with _colab_lock:
+            set_status(team_id, "RUNNING", "Colab evaluation running")
+            source, _log_path = run_colab_for_team(team_id, commit, branch)
+            merge_colab_result(team_id, source)
+    except Exception as exc:  # noqa: BLE001 - the UI needs a status, not a crash
+        set_status(team_id, "ERROR", f"Colab evaluation failed: {exc}")
+    finally:
+        if branch is not None:
+            _git("push", "origin", "--delete", branch)
+        with _jobs_lock:
+            _colab_jobs.pop(team_id, None)
+
+
+def start_colab_submission(team_id: str) -> bool:
+    error = colab_available_error()
+    if error is not None:
+        set_status(team_id, "ERROR", error)
+        return False
+    with _jobs_lock:
+        if team_id in _colab_jobs or read_submission(team_id) is None:
+            return False
+        _colab_jobs[team_id] = "colab"
+    set_status(team_id, "QUEUED", "Colab evaluation queued")
+    thread = threading.Thread(target=run_colab_job, args=(team_id,), daemon=True)
     thread.start()
     return True
 
@@ -696,13 +888,15 @@ def create_submission(handler: BaseHTTPRequestHandler) -> dict:
         shutil.rmtree(team_dir, ignore_errors=True)
         raise
 
-    start_job(team_id, "check")
+    start_job(team_id)
     return {"team_id": team_id, "status": "CHECKING", "manifest": manifest}
 
 
 def delete_submission(team_id: str) -> None:
     team_id = safe_team_id(team_id)
     with _jobs_lock:
+        if team_id in _colab_jobs:
+            raise ApiError(409, f"{team_id} has a Colab evaluation running")
         if team_id in _jobs:
             raise ApiError(
                 409,
@@ -786,6 +980,25 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if path.startswith("/api/submissions/") and path.endswith("/log"):
+            parts = path.strip("/").split("/")
+            if len(parts) != 4:
+                self.api_error(ApiError(404, "not found"))
+                return
+            team_id = safe_team_id(parts[2])
+            submission = read_submission(team_id)
+            if not submission:
+                self.api_error(ApiError(404, f"submission {team_id} not found"))
+                return
+            query = parse_qs(urlparse(self.path).query)
+            try:
+                line_limit = int(query.get("lines", ["160"])[0])
+            except ValueError:
+                line_limit = 160
+            self.send_json(
+                200, job_log_payload(team_id, str(submission.get("status") or "PENDING"), line_limit)
+            )
+            return
         if path.startswith("/api/submissions/"):
             team_id = safe_team_id(path.rsplit("/", 1)[-1])
             submission = read_submission(team_id)
@@ -815,16 +1028,11 @@ class Handler(BaseHTTPRequestHandler):
                 if read_submission(team_id) is None:
                     raise ApiError(404, f"submission {team_id} not found")
                 if action == "evaluate":
-                    baseline_error = evaluation_baseline_error()
-                    if baseline_error:
-                        raise ApiError(409, baseline_error)
-                    started = start_job(team_id, "evaluate")
-                    self.send_json(
-                        202,
-                        {"team_id": team_id, "status": "RUNNING" if started else "BUSY"},
+                    raise ApiError(
+                        410,
+                        "evaluation starts automatically after validation and runs on Colab",
                     )
-                    return
-                started = start_job(team_id, "check")
+                started = start_job(team_id)
                 self.send_json(
                     202,
                     {"team_id": team_id, "status": "CHECKING" if started else "BUSY"},
@@ -857,7 +1065,8 @@ def main() -> int:
     print(f"serving {WEB_DIR} at http://{HOST}:{PORT}")
     print(f"database {DB_PATH}")
     print(f"challenge config: {CONFIG_PATH}")
-    print(f"checking command: {' '.join(cli_command())}")
+    print(f"validation command: {' '.join(cli_command())}")
+    print("evaluation: automatic per-submission Colab pipeline via colab/run_on_colab.sh")
     if HOST not in {"127.0.0.1", "localhost", "::1", "::"}:
         print(
             f"warning: HOST={HOST} exposes submission, delete and evaluation endpoints "

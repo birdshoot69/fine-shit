@@ -247,3 +247,39 @@ def test_a_missing_holdout_sample_is_a_category_error(tmp_path):
     assert score.score is None
     assert "holdout incomplete" in score.error
     assert score.scope == "holdout"
+
+
+def test_inspect_command_can_force_a_plain_display():
+    command = build_inspect_command(
+        team_id="team_alpha",
+        category="instruction_following",
+        config=config(),
+        log_dir="logs",
+        display="plain",
+    )
+    assert command[-2:] == ["--display", "plain"]
+
+
+def test_progress_reports_category_and_sample_counts(tmp_path):
+    messages = []
+
+    def fake_run(command, **kwargs):
+        assert kwargs.get("stderr") == subprocess.STDOUT
+        log_dir = Path(command[command.index("--log-dir") + 1])
+        task_args = [command[i + 1] for i, token in enumerate(command) if token == "-T"]
+        category = dict(argument.split("=", 1) for argument in task_args)["category"]
+        scores = {"instruction_following": 0.42, "data_analysis": 0.40}
+        (log_dir / f"{category}.eval").write_text(_error_log(scores[category]))
+        return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+
+    run_livebench(
+        team_id="team_alpha",
+        config=config(),
+        output_dir=tmp_path,
+        exec_=fake_run,
+        progress=messages.append,
+    )
+
+    assert messages[0] == "instruction_following (1/2)"
+    assert any("instruction_following finished" in message for message in messages)
+    assert messages[-1] == "data_analysis finished · 5 samples · score 0.4"

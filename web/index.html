@@ -41,7 +41,8 @@
   <p class="lead">
     Fine-tune <strong>Qwen/Qwen3-0.6B</strong>, submit merged safetensors weights or a LoRA adapter,
     and the harness validates the checkpoint, serves it with vLLM, runs the fixed suites, and
-    publishes a leaderboard. No LLM judge and no participant code execution. The web backend writes submissions and runs the harness; the Python harness is authoritative.
+    publishes a leaderboard. No LLM-as-judge and no participant code execution. The web backend
+    validates submissions and dispatches the full Colab vLLM pipeline; the Python harness is authoritative.
   </p>
   <div class="actions">
     <a class="btn primary" href="submit.html">Submit your model</a>

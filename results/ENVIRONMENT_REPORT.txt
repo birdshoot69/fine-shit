@@ -1,0 +1,23 @@
+=== HACKATHON-EVAL ENVIRONMENT REPORT ===
+generated_utc      2026-12-09T04:07:20+00:00
+repo               /content/fine-shit
+harness            hackathon-eval 1.0.0
+python             3.11.17 (Linux-6.6.159+-x86_64-with-glibc2.39)
+torch              2.6.0
+vllm               0.8.5
+transformers       4.51.3
+inspect-ai         0.3.295
+livebench          0.0.4
+datasets           3.6.0
+gpu                Tesla T4 | 15360 MiB | driver 580.82.07 | compute 7.5
+boot_id            294b72c1-2e6a-4440-82fd-5c807b1d331b
+data split         v1 | seed 42 | train 315 | holdout 135 | holdout IF 60 DA 45 MMLU 30
+config             configs/challenge.colab-t4.yaml | dtype float16 | max_model_len 8192 | gpu_memory_utilization 0.9 | max_connections 16
+baseline           smoke=False | livebench=0.3855 | retention=0.400 | median_tps=99.2 | peak_vram_mb=14048 | dtype=float16
+baseline scopes    livebench=holdout retention=holdout
+baseline timings   startup 70.0s | livebench 407.0s | sanity 180.1s | holdout 0.0s | total 661.8s
+team team_example     FAILED_VALIDATION MODEL_PATH_NOT_FOUND: model_source 'weights' is not a directory under /content/fine-shit/submissions/team_example
+leaderboard        /content/fine-shit/results/LEADERBOARD.md
+=== END ENVIRONMENT REPORT ===
+/content/fine-shit/src/hackathon_eval/vllm_manager.py:76: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.
+  import pynvml
