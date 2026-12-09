@@ -8,8 +8,8 @@ rotate, so a locally regenerated split is only stable while upstream is quiet.
 
 | Repository | Access | Contents |
 | --- | --- | --- |
-| `birdshoot69/hackathon-sub1b-train` | public | 315 train rows (parquet + JSONL), public manifest |
-| `birdshoot69/hackathon-sub1b-holdout` | private | 135 holdout rows (parquet + JSONL), holdout id lists, ground truth |
+| `ButterHost/hackathon-sub1b-train` | public | 315 train rows (parquet + JSONL), public manifest |
+| `ButterHost/hackathon-sub1b-holdout` | private | 135 holdout rows (parquet + JSONL), holdout id lists, ground truth |
 
 ## Distribution
 
@@ -26,7 +26,7 @@ rotate, so a locally regenerated split is only stable while upstream is quiet.
 ```python
 from datasets import load_dataset
 
-train = load_dataset("birdshoot69/hackathon-sub1b-train", revision="split-v1", split="train")
+train = load_dataset("ButterHost/hackathon-sub1b-train", revision="split-v1", split="train")
 ```
 
 The judge also downloads the full tree (JSONL, id lists, manifest) and verifies it:

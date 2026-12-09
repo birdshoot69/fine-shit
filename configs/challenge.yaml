@@ -70,6 +70,6 @@ scoring:
 # The published frozen split on the Hugging Face Hub. The judge downloads this artifact instead
 # of regenerating the split, so every run scores exactly the same questions (docs/dataset-audit.md).
 data_artifact:
-  train_repo: "birdshoot69/hackathon-sub1b-train"       # public
-  holdout_repo: "birdshoot69/hackathon-sub1b-holdout"   # private; needs HF_TOKEN to read
+  train_repo: "ButterHost/hackathon-sub1b-train"       # public
+  holdout_repo: "ButterHost/hackathon-sub1b-holdout"   # private; needs HF_TOKEN to read
   tag: "split-v1"

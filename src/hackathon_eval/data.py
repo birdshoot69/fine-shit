@@ -676,7 +676,7 @@ def _card(name: str, split: str, count: int, manifest: dict[str, Any], tag: str)
     return f"""---
 pretty_name: {name}
 license: other
-license_name: Apache-2.0 (LiveBench rows) + MIT (MMLU rows)
+license_name: apache-2.0-and-mit
 task_categories:
 - text-generation
 tags:
