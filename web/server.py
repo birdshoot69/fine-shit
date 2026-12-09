@@ -26,6 +26,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -50,6 +51,13 @@ TEAM_RE = re.compile(r"^[a-z0-9_]+$")
 REVISION_RE = re.compile(r"^[0-9a-f]{7,40}$")
 SUBMISSION_TYPES = {"merged_hf", "local_weights", "lora_adapter"}
 ACTIVE_STATUSES = {"PENDING", "CHECKING", "RUNNING", "QUEUED", "VALIDATED"}
+IN_FLIGHT_STATUSES = {"CHECKING", "RUNNING", "QUEUED", "VALIDATED"}
+RESTART_DETAIL = "server restarted during a job; re-check or evaluate"
+MISSING_RESULT_DETAIL = "result file is missing; re-check or evaluate"
+# Evaluation attempts per submission, counting the first run. A server restart re-queues an
+# interrupted job and a transient Colab failure is retried, both within this budget.
+MAX_COLAB_ATTEMPTS = max(1, int(os.environ.get("EVAL_MAX_ATTEMPTS", "3")))
+RETRY_DELAY_SEC = max(0.0, float(os.environ.get("EVAL_RETRY_DELAY_SEC", "30")))
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 _jobs: dict[str, str] = {}
@@ -60,6 +68,43 @@ _colab_lock = threading.Lock()
 
 def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def process_token(pid: int | None = None) -> str:
+    """Identity of a server process: pid plus its kernel start time.
+
+    The start time keeps a recycled pid from being mistaken for the process that owns a
+    running job.
+    """
+    pid = os.getpid() if pid is None else pid
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return f"{pid}:{fields[19]}"  # field 22 of /proc/<pid>/stat: process start time
+    except (OSError, IndexError):
+        return f"{pid}:"
+
+
+INSTANCE_TOKEN = process_token()
+
+
+def owner_alive(token: str | None) -> bool:
+    """Whether the server process that recorded a job's ``job_owner`` token still runs."""
+    if not token:
+        return False
+    if token == INSTANCE_TOKEN:
+        return True
+    pid_text, _, start = token.partition(":")
+    return bool(start) and pid_text.isdigit() and process_token(int(pid_text)) == token
+
+
+def elapsed_sec(started_at: str | None) -> float | None:
+    if not started_at:
+        return None
+    try:
+        started = datetime.fromisoformat(started_at)
+    except ValueError:
+        return None
+    return round(max(0.0, (datetime.now(UTC) - started).total_seconds()), 1)
 
 
 class ApiError(Exception):
@@ -74,6 +119,13 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+SUBMISSION_JOB_COLUMNS = {
+    "job_owner": "TEXT",
+    "job_started_at": "TEXT",
+    "attempts": "INTEGER NOT NULL DEFAULT 0",
+}
 
 
 def init_db() -> None:
@@ -105,13 +157,11 @@ def init_db() -> None:
             );
             """
         )
+        existing_columns = {row[1] for row in conn.execute("PRAGMA table_info(submissions)")}
+        for column, declaration in SUBMISSION_JOB_COLUMNS.items():
+            if column not in existing_columns:
+                conn.execute(f"ALTER TABLE submissions ADD COLUMN {column} {declaration}")
     import_results()
-    with connect() as conn:
-        conn.execute(
-            "UPDATE submissions SET status = 'PENDING', detail = ?, updated_at = ? "
-            "WHERE status IN ('CHECKING', 'RUNNING', 'QUEUED')",
-            ("server restarted during a job; re-check or evaluate", utc_now()),
-        )
 
 
 def row_to_submission(row: sqlite3.Row) -> dict:
@@ -131,6 +181,12 @@ def row_to_submission(row: sqlite3.Row) -> dict:
         "detail": row["detail"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+        "attempts": row["attempts"] or 0,
+        "job_owner": row["job_owner"],
+        "job_started_at": row["job_started_at"],
+        "elapsed_sec": (
+            elapsed_sec(row["job_started_at"]) if row["status"] in ACTIVE_STATUSES else None
+        ),
     }
 
 
@@ -185,12 +241,78 @@ def delete_result_row(team_id: str) -> None:
         conn.execute("DELETE FROM results WHERE team_id = ?", (team_id,))
 
 
-def set_status(team_id: str, status: str, detail: str | None = None) -> None:
+def set_status(
+    team_id: str,
+    status: str,
+    detail: str | None = None,
+    *,
+    owner: bool = False,
+    attempt: int | None = None,
+) -> None:
+    assignments = ["status = ?", "detail = ?", "updated_at = ?"]
+    parameters: list[object] = [status, detail, utc_now()]
+    if owner:
+        assignments += ["job_owner = ?", "job_started_at = ?"]
+        parameters += [INSTANCE_TOKEN, utc_now()]
+    if attempt is not None:
+        assignments.append("attempts = ?")
+        parameters.append(attempt)
+    parameters.append(team_id)
     with connect() as conn:
         conn.execute(
-            "UPDATE submissions SET status = ?, detail = ?, updated_at = ? WHERE team_id = ?",
-            (status, detail, utc_now(), team_id),
+            f"UPDATE submissions SET {', '.join(assignments)} WHERE team_id = ?",
+            parameters,
         )
+
+
+def read_attempts(team_id: str) -> int:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT attempts FROM submissions WHERE team_id = ?", (team_id,)
+        ).fetchone()
+    return int(row["attempts"] or 0) if row is not None else 0
+
+
+def recover_interrupted_jobs(requeue: bool = True) -> list[str]:
+    """Re-queue rows left behind by a server process that is gone.
+
+    A row is stranded when no live process owns its recorded job. Rows owned by another
+    running instance are left alone, so starting a second server cannot clobber a job that
+    is still in flight. Stranded rows return to PENDING and, while the attempt budget
+    allows it, are dispatched again: validation runs and a passing submission is evaluated
+    again. Returns the re-queued team ids.
+    """
+    requeue_teams: list[str] = []
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT team_id, status, detail, attempts, job_owner FROM submissions"
+        ).fetchall()
+    for row in rows:
+        stranded = row["status"] in IN_FLIGHT_STATUSES or (
+            row["status"] == "PENDING" and row["detail"] in (RESTART_DETAIL, MISSING_RESULT_DETAIL)
+        )
+        if not stranded or owner_alive(row["job_owner"]):
+            continue
+        attempts = int(row["attempts"] or 0)
+        if attempts >= MAX_COLAB_ATTEMPTS:
+            set_status(
+                row["team_id"],
+                "ERROR",
+                f"interrupted by a server restart after {attempts} evaluation attempts; "
+                "re-check manually",
+            )
+            continue
+        set_status(
+            row["team_id"],
+            "PENDING",
+            f"server restarted during a job; re-queued automatically "
+            f"(next attempt {attempts + 1}/{MAX_COLAB_ATTEMPTS})",
+        )
+        requeue_teams.append(row["team_id"])
+    if requeue:
+        for team_id in requeue_teams:
+            start_job(team_id)
+    return requeue_teams
 
 
 def upsert_submission(payload: dict) -> None:
@@ -239,6 +361,15 @@ def upsert_result(team_id: str, payload: dict) -> None:
         error = payload.get("error") or {}
         if isinstance(error, dict):
             detail = error.get("summary") or error.get("detail") or error.get("reason")
+        if detail is None:
+            # The result file carries no message. Keep a detail a previous import or job step
+            # already recorded for the same status (e.g. "Colab evaluation finished") instead
+            # of blanking it on every re-import.
+            previous = conn.execute(
+                "SELECT status, detail FROM submissions WHERE team_id = ?", (team_id,)
+            ).fetchone()
+            if previous is not None and previous["status"] == status and previous["detail"]:
+                detail = previous["detail"]
         conn.execute(
             "UPDATE submissions SET status = ?, detail = ?, updated_at = ? WHERE team_id = ?",
             (status, detail, utc_now(), team_id),
@@ -284,7 +415,7 @@ def import_results(*, refresh_status: bool = True) -> None:
             conn.execute(
                 "UPDATE submissions SET status = 'PENDING', detail = ?, updated_at = ? "
                 "WHERE team_id = ? AND status NOT IN ('CHECKING', 'RUNNING')",
-                ("result file is missing; re-check or evaluate", utc_now(), team_id),
+                (MISSING_RESULT_DETAIL, utc_now(), team_id),
             )
 
 
@@ -526,7 +657,7 @@ def start_job(team_id: str) -> bool:
         if read_submission(team_id) is None:
             return False
         _jobs[team_id] = "check"
-    set_status(team_id, "CHECKING", "check started")
+    set_status(team_id, "CHECKING", "check started", owner=True)
     thread = threading.Thread(target=run_job, args=(team_id,), daemon=True)
     thread.start()
     return True
@@ -661,13 +792,47 @@ def merge_colab_result(team_id: str, source: Path) -> None:
 
 
 def run_colab_job(team_id: str) -> None:
+    """Run the Colab pipeline for one submission, retrying transient failures.
+
+    Each attempt is counted in ``attempts``, so a job that was already re-queued by
+    ``recover_interrupted_jobs`` keeps drawing from the same budget. A run that produced a
+    result is never retried, even when that result records a failure; only a pipeline that
+    died before producing a result file is.
+    """
     branch: str | None = None
     try:
         commit, branch = sync_submission_ref(team_id)
         with _colab_lock:
-            set_status(team_id, "RUNNING", "Colab evaluation running")
-            source, _log_path = run_colab_for_team(team_id, commit, branch)
-            merge_colab_result(team_id, source)
+            attempt = read_attempts(team_id)
+            while attempt < MAX_COLAB_ATTEMPTS:
+                attempt += 1
+                set_status(
+                    team_id,
+                    "RUNNING",
+                    f"Colab evaluation running (attempt {attempt}/{MAX_COLAB_ATTEMPTS})",
+                    owner=True,
+                    attempt=attempt,
+                )
+                try:
+                    source, _log_path = run_colab_for_team(team_id, commit, branch)
+                    merge_colab_result(team_id, source)
+                    return
+                except Exception as exc:  # noqa: BLE001 - retry or surface the failure
+                    if attempt >= MAX_COLAB_ATTEMPTS:
+                        raise
+                    set_status(
+                        team_id,
+                        "RUNNING",
+                        f"Colab evaluation failed (attempt {attempt}/{MAX_COLAB_ATTEMPTS}); "
+                        f"retrying in {RETRY_DELAY_SEC * attempt:.0f}s: {exc}",
+                    )
+                    if RETRY_DELAY_SEC > 0:
+                        time.sleep(RETRY_DELAY_SEC * attempt)
+            set_status(
+                team_id,
+                "ERROR",
+                f"Colab evaluation exhausted its {MAX_COLAB_ATTEMPTS} attempts",
+            )
     except Exception as exc:  # noqa: BLE001 - the UI needs a status, not a crash
         set_status(team_id, "ERROR", f"Colab evaluation failed: {exc}")
     finally:
@@ -686,7 +851,7 @@ def start_colab_submission(team_id: str) -> bool:
         if team_id in _colab_jobs or read_submission(team_id) is None:
             return False
         _colab_jobs[team_id] = "colab"
-    set_status(team_id, "QUEUED", "Colab evaluation queued")
+    set_status(team_id, "QUEUED", "Colab evaluation queued", owner=True)
     thread = threading.Thread(target=run_colab_job, args=(team_id,), daemon=True)
     thread.start()
     return True
@@ -1061,6 +1226,11 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> int:
     init_db()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
+    # Re-dispatch after the bind so a second server instance that fails to start cannot
+    # spawn jobs while the running instance keeps working.
+    for team_id in recover_interrupted_jobs(requeue=False):
+        if start_job(team_id):
+            print(f"re-queued interrupted evaluation for {team_id}")
     print(f"serving {WEB_DIR} at http://{HOST}:{PORT}")
     print(f"database {DB_PATH}")
     print(f"challenge config: {CONFIG_PATH}")
