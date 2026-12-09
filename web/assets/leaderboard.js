@@ -41,8 +41,53 @@ function normalize(payload) {
     format: Number(metrics.format_compliance_rate ?? 0),
     retention: Number(metrics.retention_accuracy ?? 0),
     tps: Number(metrics.median_tps ?? 0),
+    categories: metrics.livebench_categories || {},
+    livebenchSamples: metrics.livebench_samples || {},
+    scopes: metrics.livebench_scopes || {},
+    retentionScope: metrics.retention_scope || null,
+    sanitySamples: metrics.sanity_samples,
+    p95: metrics.p95_latency_sec,
+    meanTokens: metrics.mean_completion_tokens,
+    peak: metrics.peak_vram_mb,
+    holdout: metrics.holdout_accuracy,
+    dtype: payload.dtype,
+    fingerprint: payload.fingerprint,
     flags: Array.isArray(payload.flags) ? payload.flags : [],
   };
+}
+
+function metricDetails(row) {
+  const categories =
+    Object.entries(row.categories)
+      .map(([category, score]) => `${category}: ${formatNumber(score, 4)}`)
+      .join(" · ") || "n/a";
+  const samples =
+    Object.entries(row.livebenchSamples)
+      .map(([category, count]) => `${category}: ${count}`)
+      .join(" · ") || "n/a";
+  const scopes =
+    Object.entries(row.scopes)
+      .map(([category, scope]) => `${category}: ${scope}`)
+      .join(" · ") || "n/a";
+  const holdout =
+    row.holdout == null
+      ? ""
+      : `<span>Holdout accuracy</span><span>${formatPct(row.holdout)}</span>`;
+  return `<details class="metric-details"><summary>All metrics</summary><div class="metric-grid">
+    <span>LiveBench</span><span>${formatNumber(row.livebench, 4)}</span>
+    <span>Categories</span><span>${escapeHtml(categories)}</span>
+    <span>Items</span><span>${escapeHtml(samples)}</span>
+    <span>Scopes</span><span>${escapeHtml(scopes)}</span>
+    <span>Format</span><span>${formatPct(row.format)}</span>
+    <span>Retention</span><span>${formatPct(row.retention)} (${escapeHtml(row.retentionScope || "unknown")}, ${row.sanitySamples ?? "?"} items)</span>
+    <span>Median TPS</span><span>${formatNumber(row.tps, 1)}</span>
+    <span>p95 latency</span><span>${row.p95 == null ? "n/a" : `${formatNumber(row.p95, 2)} s`}</span>
+    <span>Mean completion tokens</span><span>${row.meanTokens == null ? "n/a" : formatNumber(row.meanTokens, 1)}</span>
+    <span>Peak VRAM</span><span>${row.peak == null ? "n/a" : `${row.peak} MB`}</span>
+    <span>Dtype</span><span>${escapeHtml(row.dtype || "unknown")}</span>
+    <span>Fingerprint</span><span class="mono">${escapeHtml(row.fingerprint || "n/a")}</span>
+    ${holdout}
+  </div></details>`;
 }
 
 function errorDetail(payload) {
@@ -65,7 +110,7 @@ function renderScored() {
   const rows = filteredRows();
   tableCount.textContent = `${rows.length} entr${rows.length === 1 ? "y" : "ies"}`;
   if (rows.length === 0) {
-    body.innerHTML = '<tr><td colspan="10" class="empty">No scored teams match the current filters.</td></tr>';
+    body.innerHTML = '<tr><td colspan="11" class="empty">No scored teams match the current filters.</td></tr>';
     return;
   }
   body.innerHTML = rows
@@ -80,7 +125,8 @@ function renderScored() {
         <td class="num col-format">${formatPct(row.format)}</td>
         <td class="num col-retention">${formatPct(row.retention)}</td>
         <td class="num col-tps">${formatNumber(row.tps, 1)}</td>
-        <td><span class="badge good">Scored</span>${flags}</td>
+        <td class="num col-vram">${row.peak == null ? "n/a" : row.peak}</td>
+        <td><span class="badge good">Scored</span>${flags}${metricDetails(row)}</td>
         <td>${actionButtons(row.team_id)}</td>
       </tr>`;
     })
@@ -161,7 +207,35 @@ function renderBaseline(data) {
     : [];
   const scope = livebenchScopes.includes("holdout") ? "holdout" : "full source";
   const smoke = baseline.smoke_test ? " (smoke test — evaluations run in smoke mode)" : "";
-  dataNote.innerHTML = `Baseline: <span class="mono">${escapeHtml(baseline.base_model || "base model")}</span> on ${escapeHtml(hardware.gpu_name || "unknown GPU")}, ${escapeHtml(baseline.dtype || "unknown dtype")} — LiveBench ${formatNumber(metrics.livebench_avg, 4)} (${escapeHtml(scope)}), retention ${formatPct(metrics.retention_accuracy)}, ${formatNumber(metrics.median_tps, 1)} tok/s${escapeHtml(smoke)}.`;
+  const categories =
+    Object.entries(metrics.livebench_categories || {})
+      .map(([category, score]) => `${category}: ${formatNumber(score, 4)}`)
+      .join(" · ") || "n/a";
+  const samples =
+    Object.entries(metrics.livebench_samples || {})
+      .map(([category, count]) => `${category}: ${count}`)
+      .join(" · ") || "n/a";
+  const scopes =
+    Object.entries(metrics.livebench_scopes || {})
+      .map(([category, value]) => `${category}: ${value}`)
+      .join(" · ") || "n/a";
+  const total = baseline.wall_clock_sec?.total;
+  const details = [
+    `categories ${categories}`,
+    `items ${samples}`,
+    `scopes ${scopes}`,
+    `format ${formatPct(metrics.format_compliance_rate)}`,
+    `retention ${formatPct(metrics.retention_accuracy)} (${escapeHtml(metrics.retention_scope || "unknown")}, ${metrics.sanity_samples ?? "?"} items)`,
+    `p95 ${metrics.p95_latency_sec == null ? "n/a" : `${formatNumber(metrics.p95_latency_sec, 2)} s`}`,
+    `mean tokens ${metrics.mean_completion_tokens == null ? "n/a" : formatNumber(metrics.mean_completion_tokens, 1)}`,
+    `peak VRAM ${metrics.peak_vram_mb == null ? "n/a" : `${metrics.peak_vram_mb} MB`}`,
+    `dtype ${escapeHtml(baseline.dtype || "unknown")}`,
+    total == null ? "" : `baseline total ${formatNumber(total, 1)} s`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  dataNote.innerHTML = `Baseline: <span class="mono">${escapeHtml(baseline.base_model || "base model")}</span> on ${escapeHtml(hardware.gpu_name || "unknown GPU")}, ${escapeHtml(baseline.dtype || "unknown dtype")} — LiveBench ${formatNumber(metrics.livebench_avg, 4)} (${escapeHtml(scope)}), retention ${formatPct(metrics.retention_accuracy)}, ${formatNumber(metrics.median_tps, 1)} tok/s${escapeHtml(smoke)}.` +
+    `<br><span class="small muted">${details}</span>`;
 }
 
 function populateTechniques(rows) {
@@ -203,7 +277,7 @@ async function load() {
     setPolling(active);
   } catch (error) {
     console.error(error);
-    body.innerHTML = `<tr><td colspan="10" class="empty">Could not load results: ${escapeHtml(error.message)}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="11" class="empty">Could not load results: ${escapeHtml(error.message)}</td></tr>`;
     queueBody.innerHTML = '<tr><td colspan="7" class="empty">Could not load queue.</td></tr>';
     setPolling(false);
   }

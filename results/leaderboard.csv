@@ -1,0 +1,2 @@
+rank,team_id,display_name,technique,status,composite_score,livebench_avg,livebench_delta,format_compliance_rate,retention_accuracy,median_tps,peak_vram_mb,dtype,fingerprint,flags,error_summary
+,team_example,Team Example,grpo-lora,FAILED_VALIDATION,,,,,,,,float16,,,MODEL_PATH_NOT_FOUND: model_source 'weights' is not a directory under /content/fine-shit/submissions/team_example

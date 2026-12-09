@@ -1,0 +1,47 @@
+{
+  "schema_version": "1",
+  "kind": "baseline",
+  "base_model": "Qwen/Qwen3-0.6B",
+  "dtype": "float16",
+  "hardware": {
+    "gpu_name": "Tesla T4",
+    "gpu_memory_mb": 15360,
+    "driver_version": "580.82.07",
+    "compute_capability": "7.5",
+    "boot_id": "294b72c1-2e6a-4440-82fd-5c807b1d331b"
+  },
+  "smoke_test": false,
+  "config_fingerprint": "sha256:cd120ad9807decbc9353c6afe1fb49534fc508542c51c62e22e0404983dc9252",
+  "livebench_source": "inspect",
+  "metrics": {
+    "livebench_avg": 0.38548611111111114,
+    "livebench_categories": {
+      "instruction_following": 0.4931944444444445,
+      "data_analysis": 0.2777777777777778
+    },
+    "livebench_samples": {
+      "instruction_following": 60,
+      "data_analysis": 45
+    },
+    "livebench_scopes": {
+      "instruction_following": "holdout",
+      "data_analysis": "holdout"
+    },
+    "livebench_source": "inspect",
+    "retention_accuracy": 0.4,
+    "retention_scope": "holdout",
+    "format_compliance_rate": 0.8333333333333334,
+    "median_tps": 99.1836103066241,
+    "p95_latency_sec": 10.42434580600002,
+    "mean_completion_tokens": 571.9333333333333,
+    "sanity_samples": 30,
+    "peak_vram_mb": 14048
+  },
+  "wall_clock_sec": {
+    "startup": 70.04708511900003,
+    "livebench": 406.998515171,
+    "sanity": 180.06945310499987,
+    "holdout": 1.3394000006883289e-05,
+    "total": 661.8088158930001
+  }
+}

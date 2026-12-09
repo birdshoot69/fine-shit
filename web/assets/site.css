@@ -486,8 +486,18 @@ ui-toast-close button { border: 1px solid var(--line-strong); background: var(--
 .text-button:hover { text-decoration-thickness: 2px; }
 
 @media (max-width: 700px) {
-  .col-delta, .col-format, .col-retention, .col-tps { display: none; }
+  .col-delta, .col-format, .col-retention, .col-tps, .col-vram { display: none; }
 }
+
+.metric-details { margin-top: 6px; font-size: 0.8rem; }
+.metric-details summary { cursor: pointer; color: var(--muted); font-weight: 600; }
+.metric-grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 10px;
+  margin-top: 6px;
+}
+.metric-grid span:nth-child(odd) { color: var(--muted); }
 
 .table-wrap:focus-visible { outline: 2px solid var(--black); outline-offset: 2px; }
 .pending-details td { background: var(--surface-2); }
