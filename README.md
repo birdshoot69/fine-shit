@@ -27,11 +27,13 @@ in `configs/challenge.yaml`). The baseline anchor stays the untouched instruct m
 | General retention | `cais/mmlu`, subset `all`, split `test`, seed 42 | 100 items | 30 |
 | Private holdout (optional) | Custom organizer JSONL with deterministic verifiers | 20–50 items | 20–50 |
 
-The organizer builds a deterministic 70/30 train/holdout split (`make data`, seed 42). Scoring uses
-the 30% holdout, so the default judged set is 60 instruction-following, 45 data-analysis and 30 MMLU
-items. If the holdout files are absent, the full source is scored instead (200 / 150 / 100), so the
-train items are scored in that fallback. The baseline and every submission must run with the same
-holdout files present.
+The train/holdout split is a **published frozen artifact** on the Hugging Face Hub
+(`ButterHost/hackathon-sub1b-train`, public, and `ButterHost/hackathon-sub1b-holdout`, private,
+both tagged `split-v1`; seed 42). Scoring uses the 30% holdout, so the judged set is 60
+instruction-following, 45 data-analysis and 30 MMLU items. The judge downloads the artifact and
+verifies it; nothing regenerates the split at scoring time. If the holdout files are absent (a
+deviation, not the norm), the full source is scored instead (200 / 150 / 100) and the result
+records that scope.
 
 The generated `data/holdout/private_holdout.jsonl` is the MMLU holdout in Suite C format. Enabling
 Suite C on that file double-counts MMLU, because `R` already scores the same items. Leave Suite C
@@ -204,7 +206,7 @@ It loads the public train split, and `export()` writes a PEFT adapter plus merge
 ```bash
 make setup
 make train-setup
-make data
+python -m hackathon_eval.data download --config configs/challenge.yaml
 .venv/bin/python training/train.py
 ```
 
