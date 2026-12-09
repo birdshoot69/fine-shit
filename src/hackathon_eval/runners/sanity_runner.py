@@ -165,6 +165,7 @@ def run_sanity(
     system_prompt: str | None = None,
     client: Any = None,
     clock: Callable[[], float] = time.perf_counter,
+    progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Warm up, then measure every sample; write ``sanity_traces.jsonl`` and return the metrics."""
     cfg = config.benchmarks.sanity_mmlu
@@ -189,11 +190,17 @@ def run_sanity(
     selected = selected[:limit]
     client = client if client is not None else build_client(base_url, config)
 
-    for _ in range(cfg.warmup_requests):
+    for index in range(cfg.warmup_requests):
+        if progress is not None:
+            progress(f"warm-up {index + 1}/{cfg.warmup_requests}")
         _complete(client, team_id, WARMUP_PROMPT, config, system_prompt)
 
     traces: list[dict[str, Any]] = []
     for index, sample in enumerate(selected):
+        if progress is not None and (
+            index == 0 or (index + 1) % 5 == 0 or index + 1 == len(selected)
+        ):
+            progress(f"{index + 1}/{len(selected)} examples")
         started = clock()
         response = _complete(client, team_id, build_prompt(sample), config, system_prompt)
         elapsed = max(clock() - started, 1e-9)

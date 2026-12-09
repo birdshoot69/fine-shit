@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -167,6 +167,7 @@ def run_holdout(
     smoke_test: bool = False,
     system_prompt: str | None = None,
     client: Any = None,
+    progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     if not config.benchmarks.private_holdout.enabled:
         return {
@@ -183,7 +184,11 @@ def run_holdout(
     client = client if client is not None else _build_client(base_url, config)
 
     traces: list[dict[str, Any]] = []
-    for item in selected:
+    for index, item in enumerate(selected):
+        if progress is not None and (
+            index == 0 or (index + 1) % 5 == 0 or index + 1 == len(selected)
+        ):
+            progress(f"{index + 1}/{len(selected)} examples")
         handle = _complete(client, team_id, item.prompt, config, system_prompt)
         text = handle.choices[0].message.content or ""
         passed, reason = verify(item, text)

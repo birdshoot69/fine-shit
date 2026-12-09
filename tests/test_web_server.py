@@ -359,3 +359,31 @@ def test_init_db_resets_stale_active_statuses(server):
 
     assert server.read_submission("team_test")["status"] == "PENDING"
     assert "restarted" in server.read_submission("team_test")["detail"]
+
+
+def test_job_log_payload_strips_ansi_and_reports_progress(server):
+    jobs = server.DATA_DIR / "jobs"
+    jobs.mkdir(parents=True)
+    (jobs / "team_test-colab-20260101T000000Z.log").write_text(
+        "== full holdout baseline\n"
+        "\x1b[31m[stage] MMLU retention and warm-up\x1b[0m\n"
+        "[progress] MMLU 5/30 examples\n",
+        encoding="utf-8",
+    )
+    payload = server.job_log_payload("team_test", "RUNNING")
+    assert payload["stage"] == "MMLU 5/30 examples"
+    assert payload["lines"][-1] == "[progress] MMLU 5/30 examples"
+    assert all("\x1b" not in line for line in payload["lines"])
+    assert payload["active"] is True
+    assert payload["log"] == "team_test-colab-20260101T000000Z.log"
+
+
+def test_job_log_payload_falls_back_to_the_section_and_status(server):
+    jobs = server.DATA_DIR / "jobs"
+    jobs.mkdir(parents=True)
+    (jobs / "team_test-colab-20260101T000000Z.log").write_text(
+        "== full holdout baseline\n== evaluating team_test\n", encoding="utf-8"
+    )
+    assert server.job_log_payload("team_test", "RUNNING")["stage"] == "Running the submitted model"
+    assert server.job_log_payload("team_test", "SUCCESS")["stage"] == "Completed"
+    assert server.job_log_payload("missing", "QUEUED")["stage"] == "Queued for Colab"

@@ -96,6 +96,14 @@ def _challenge(path: Path | None) -> ChallengeConfig:
         raise typer.Exit(code=2) from exc
 
 
+def _stage(message: str) -> None:
+    typer.echo(f"[stage] {message}", err=True)
+
+
+def _progress(message: str) -> None:
+    typer.echo(f"[progress] {message}", err=True)
+
+
 def _record_error(
     *,
     team_id: str,
@@ -145,11 +153,17 @@ def _run_suites(
     timings: dict[str, float],
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     started = time.monotonic()
+    _stage("LiveBench")
     livebench = run_livebench(
-        team_id=served_name, config=config, output_dir=run_dir, smoke_test=smoke_test
+        team_id=served_name,
+        config=config,
+        output_dir=run_dir,
+        smoke_test=smoke_test,
+        progress=lambda message: _progress(f"LiveBench {message}"),
     )
     timings["livebench"] = time.monotonic() - started
     started = time.monotonic()
+    _stage("MMLU retention and warm-up")
     sanity = run_sanity(
         team_id=served_name,
         base_url=base_url,
@@ -157,9 +171,11 @@ def _run_suites(
         output_dir=run_dir,
         smoke_test=smoke_test,
         system_prompt=system_prompt,
+        progress=lambda message: _progress(f"MMLU {message}"),
     )
     timings["sanity"] = time.monotonic() - started
     started = time.monotonic()
+    _stage("private holdout")
     holdout = run_holdout(
         team_id=served_name,
         base_url=base_url,
@@ -167,6 +183,7 @@ def _run_suites(
         output_dir=run_dir,
         smoke_test=smoke_test,
         system_prompt=system_prompt,
+        progress=lambda message: _progress(f"holdout {message}"),
     )
     timings["holdout"] = time.monotonic() - started
     return livebench, sanity, holdout
@@ -217,9 +234,11 @@ def baseline(
         log_path=run_dir / "vllm.log",
         model_ref=challenge.challenge.base_model,
     )
+    _stage("starting vLLM for the baseline (warm-up)")
     try:
         with server:
             timings["startup"] = time.monotonic() - started
+            _stage("vLLM ready; measuring the baseline")
             livebench, sanity, _ = _run_suites(
                 served_name="baseline",
                 config=challenge,
@@ -321,9 +340,11 @@ def _run_one(
         model_ref=validation.model_ref,
         adapter_ref=validation.adapter_ref,
     )
+    _stage(f"starting vLLM for {team_id} (warm-up)")
     try:
         with server:
             timings["startup"] = time.monotonic() - started
+            _stage(f"vLLM ready; measuring {team_id}")
             livebench, sanity, holdout = _run_suites(
                 served_name=team_id,
                 config=config,

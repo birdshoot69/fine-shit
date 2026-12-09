@@ -233,6 +233,7 @@ def run_category(
     holdout_ids: set[str] | None = None,
     exec_: Callable[..., Any] = subprocess.run,
     timeout_sec: float = DEFAULT_CATEGORY_TIMEOUT_SEC,
+    stream: bool = False,
 ) -> CategoryScore:
     log_dir = Path(output_dir) / "inspect_logs" / category
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -245,7 +246,7 @@ def run_category(
     try:
         completed = exec_(
             command,
-            capture_output=True,
+            capture_output=not stream,
             text=True,
             env=environment,
             timeout=timeout_sec,
@@ -255,7 +256,11 @@ def run_category(
     if completed.returncode != 0:
         tail = ((completed.stderr or completed.stdout or "").strip())[-500:]
         return CategoryScore(
-            category, None, 0, None, f"inspect exited {completed.returncode}: {tail}"
+            category,
+            None,
+            0,
+            None,
+            f"inspect exited {completed.returncode}: {tail or 'see the live log'}",
         )
     log_path = newest_log(log_dir)
     if log_path is None:
@@ -308,6 +313,7 @@ def run_livebench(
     output_dir: Path | str,
     smoke_test: bool = False,
     exec_: Callable[..., Any] = subprocess.run,
+    progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run every configured category and average them unweighted (SPEC.md §4.3)."""
     if not config.benchmarks.livebench.enabled:
@@ -319,18 +325,23 @@ def run_livebench(
             raise LiveBenchError(
                 f"holdout ids are missing categories: {', '.join(missing)}"
             )
-    results = [
-        run_category(
-            team_id=team_id,
-            category=category,
-            config=config,
-            output_dir=output_dir,
-            smoke_test=smoke_test,
-            holdout_ids=set(holdout[category]) if holdout is not None else None,
-            exec_=exec_,
+    categories = list(config.benchmarks.livebench.categories)
+    results = []
+    for index, category in enumerate(categories, 1):
+        if progress is not None:
+            progress(f"{category} ({index}/{len(categories)})")
+        results.append(
+            run_category(
+                team_id=team_id,
+                category=category,
+                config=config,
+                output_dir=output_dir,
+                smoke_test=smoke_test,
+                holdout_ids=set(holdout[category]) if holdout is not None else None,
+                exec_=exec_,
+                stream=progress is not None,
+            )
         )
-        for category in config.benchmarks.livebench.categories
-    ]
     scores = [result.score for result in results]
     complete = len(scores) == len(results) and all(score is not None for score in scores)
     return {

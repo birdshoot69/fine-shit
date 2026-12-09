@@ -22,6 +22,7 @@ const TYPE_LABELS = {
 function actionButtons(teamId) {
   const id = escapeHtml(teamId);
   return `<div class="row-actions">
+    <button type="button" class="text-button" data-action="log" data-team="${id}">Log</button>
     <button type="button" class="text-button" data-action="check" data-team="${id}">Check</button>
     <button type="button" class="text-button" data-action="remove" data-team="${id}">Remove</button>
   </div>`;
@@ -176,7 +177,7 @@ function renderQueue(data) {
         ? actionButtons(item.team_id)
         : '<span class="muted small">no submission record</span>';
       const badgeClass = item.status === "SUCCESS" || item.status === "VALIDATED" ? "good" : "pending";
-      return `<tr>
+      return `<tr class="queue-row" data-team="${escapeHtml(item.team_id)}" title="Click for the run log">
         <td class="team"><strong>${escapeHtml(submission?.display_name || item.team_id)}</strong><span class="mono">${escapeHtml(item.team_id)}</span></td>
         <td><span class="badge ${badgeClass}">${escapeHtml(item.status)}</span></td>
         <td class="col-type">${escapeHtml(type)}</td>
@@ -187,6 +188,64 @@ function renderQueue(data) {
       </tr>`;
     })
     .join("");
+}
+
+let runLogTeam = null;
+let runLogTimer = null;
+
+function setRunLogBadge(status, active) {
+  const badge = document.getElementById("run-log-status");
+  badge.textContent = status || "UNKNOWN";
+  badge.className = active ? "badge pending" : status === "SUCCESS" ? "badge good" : "badge pending";
+}
+
+async function refreshRunLog() {
+  if (!runLogTeam) return;
+  try {
+    const data = await api.get(
+      `/api/submissions/${encodeURIComponent(runLogTeam)}/log?lines=200`,
+    );
+    document.getElementById("run-log-title").textContent = `Run log · ${runLogTeam}`;
+    document.getElementById("run-log-subtitle").textContent = data.log
+      ? `${data.log} · refreshed automatically while the run is active`
+      : "No log file yet.";
+    setRunLogBadge(data.status, data.active);
+    document.getElementById("run-log-stage").textContent = data.stage || "Waiting";
+    document.getElementById("run-log-updated").textContent = data.updated_at
+      ? `Updated ${formatDate(data.updated_at)}`
+      : "";
+    const pre = document.getElementById("run-log-lines");
+    const nearBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+    pre.textContent = (data.lines || []).join("\n") || "No log output yet.";
+    if (nearBottom) pre.scrollTop = pre.scrollHeight;
+    if (!data.active) {
+      if (runLogTimer) window.clearInterval(runLogTimer);
+      runLogTimer = null;
+    }
+  } catch (error) {
+    document.getElementById("run-log-stage").textContent = "Could not load the log";
+    document.getElementById("run-log-lines").textContent = String(error.message || error);
+    if (runLogTimer) window.clearInterval(runLogTimer);
+    runLogTimer = null;
+  }
+}
+
+function openRunLog(teamId) {
+  runLogTeam = teamId;
+  document.getElementById("run-log-overlay").hidden = false;
+  document.body.classList.add("modal-open");
+  document.getElementById("run-log-close").focus();
+  refreshRunLog();
+  if (runLogTimer) window.clearInterval(runLogTimer);
+  runLogTimer = window.setInterval(refreshRunLog, 2000);
+}
+
+function closeRunLog() {
+  document.getElementById("run-log-overlay").hidden = true;
+  document.body.classList.remove("modal-open");
+  if (runLogTimer) window.clearInterval(runLogTimer);
+  runLogTimer = null;
+  runLogTeam = null;
 }
 
 function renderStats(data) {
@@ -276,7 +335,9 @@ async function load() {
     renderQueue(data);
     renderBaseline(data);
     const active = [...(data.pending || []), ...(data.failed || [])].some((item) =>
-      ["PENDING", "CHECKING", "RUNNING", "QUEUED"].includes(String(item.status || "")),
+      ["PENDING", "CHECKING", "VALIDATED", "RUNNING", "QUEUED"].includes(
+        String(item.status || ""),
+      ),
     );
     setPolling(active);
   } catch (error) {
@@ -292,6 +353,10 @@ async function handleAction(event) {
   if (!button) return;
   const teamId = button.dataset.team;
   const action = button.dataset.action;
+  if (action === "log") {
+    openRunLog(teamId);
+    return;
+  }
   button.disabled = true;
   try {
     if (action === "remove") {
@@ -315,8 +380,23 @@ async function handleAction(event) {
   }
 }
 
+queueBody.addEventListener("click", (event) => {
+  if (event.target.closest("button[data-action]")) return;
+  const row = event.target.closest("tr[data-team]");
+  if (row) openRunLog(row.dataset.team);
+});
 queueBody.addEventListener("click", handleAction);
 body.addEventListener("click", handleAction);
+
+document.getElementById("run-log-close").addEventListener("click", closeRunLog);
+document.getElementById("run-log-overlay").addEventListener("click", (event) => {
+  if (event.target.id === "run-log-overlay") closeRunLog();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !document.getElementById("run-log-overlay").hidden) {
+    closeRunLog();
+  }
+});
 
 search.addEventListener("input", renderScored);
 techniqueFilter.addEventListener("valuechange", (event) => {

@@ -131,6 +131,25 @@
   </div>
 </section>
 
+<div class="run-log-overlay" id="run-log-overlay" hidden>
+  <div class="run-log-dialog" role="dialog" aria-modal="true" aria-labelledby="run-log-title">
+    <div class="run-log-head">
+      <div>
+        <p class="eyebrow">Colab run</p>
+        <h2 id="run-log-title">Run log</h2>
+        <p class="small muted" id="run-log-subtitle"></p>
+      </div>
+      <button type="button" class="text-button" id="run-log-close">Close</button>
+    </div>
+    <div class="run-log-meta">
+      <span class="badge pending" id="run-log-status">…</span>
+      <span id="run-log-stage" aria-live="polite">Loading…</span>
+      <span class="small muted" id="run-log-updated"></span>
+    </div>
+    <pre class="run-log-pre" id="run-log-lines" aria-live="polite"></pre>
+  </div>
+</div>
+
 <script type="module" src="assets/leaderboard.js"></script>
 
   </main>

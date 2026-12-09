@@ -511,3 +511,68 @@ ui-toast-close button { border: 1px solid var(--line-strong); background: var(--
 @media (max-width: 560px) {
   .deadline-banner .shell { flex-wrap: wrap; gap: 2px; font-size: 10px; padding: 4px 0; }
 }
+
+
+/* Run logs */
+.queue-row { cursor: pointer; }
+.queue-row:hover { background: #f3f3f3; }
+body.modal-open { overflow: hidden; }
+.run-log-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.55);
+}
+.run-log-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(980px, 100%);
+  max-height: 90vh;
+  background: var(--white);
+  border: 1px solid var(--black);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.28);
+}
+.run-log-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.run-log-head h2 { margin: 0; font-size: 1.15rem; }
+.run-log-head .eyebrow { margin-bottom: 4px; }
+.run-log-head p { margin: 4px 0 0; }
+.run-log-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.84rem;
+}
+.run-log-meta #run-log-stage { font-weight: 700; }
+.run-log-pre {
+  flex: 1;
+  min-height: 240px;
+  margin: 0;
+  padding: 14px 18px;
+  overflow: auto;
+  background: #0b0b0b;
+  color: #ededed;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .run-log-overlay { padding: 8px; }
+  .run-log-dialog { max-height: 94vh; }
+}
+
+.submit-log-pre { min-height: 120px; max-height: 240px; font-size: 11px; }

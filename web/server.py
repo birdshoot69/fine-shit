@@ -30,7 +30,7 @@ from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import yaml
 
@@ -51,6 +51,7 @@ REVISION_RE = re.compile(r"^[0-9a-f]{7,40}$")
 SUBMISSION_TYPES = {"merged_hf", "local_weights", "lora_adapter"}
 LOCAL_TYPES = {"local_weights", "lora_adapter"}
 ACTIVE_STATUSES = {"PENDING", "CHECKING", "RUNNING", "QUEUED", "VALIDATED"}
+ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 _jobs: dict[str, str] = {}
 _jobs_lock = threading.Lock()
@@ -386,6 +387,77 @@ def tail(text: str, limit: int = 1200) -> str:
     ]
     text = "\n".join(filtered or lines).strip()
     return text[-limit:] if text else ""
+
+
+def latest_job_log(team_id: str) -> Path | None:
+    candidates = sorted(
+        (DATA_DIR / "jobs").glob(f"{team_id}-*.log"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    return candidates[0] if candidates else None
+
+
+def _run_stage(status: str, lines: list[str]) -> str:
+    """The most specific stage visible in the log, falling back to the status."""
+    for line in reversed(lines):
+        if line.startswith("[stage]") or line.startswith("[progress]"):
+            return line.split("]", 1)[1].strip()
+    terminal = {
+        "SUCCESS": "Completed",
+        "FAILED_VALIDATION": "Validation failed",
+        "ERROR": "Failed",
+        "RUNTIME_ERROR": "Evaluation failed",
+        "SERVER_STARTUP_ERROR": "vLLM failed to start",
+        "EVAL_TIMEOUT": "Evaluation timed out",
+    }
+    if status in terminal:
+        return terminal[status]
+    sections = {
+        "== packaging results": "Packaging results",
+        "== writing the leaderboard": "Writing the leaderboard",
+        "== evaluating ": "Running the submitted model",
+        "== full holdout baseline": "Running the baseline",
+        "== validating submissions": "Validating submissions",
+        "== vLLM load check": "Loading vLLM (warm-up)",
+        "== verifying the split": "Verifying the holdout split",
+        "== setting up": "Installing the pinned runtime",
+        "== runtime gate": "Checking the Colab runtime",
+        "== cloning": "Cloning the repository",
+    }
+    for line in reversed(lines):
+        for marker, stage in sections.items():
+            if line.startswith(marker):
+                return stage
+    return {
+        "PENDING": "Waiting",
+        "CHECKING": "Validating the submission",
+        "VALIDATED": "Validation passed",
+        "QUEUED": "Queued for Colab",
+        "RUNNING": "Starting the Colab pipeline",
+    }.get(status, status)
+
+
+def job_log_payload(team_id: str, status: str, line_limit: int = 160) -> dict:
+    path = latest_job_log(team_id)
+    raw = ""
+    updated_at = None
+    if path is not None:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        updated_at = datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(
+            timespec="seconds"
+        )
+    cleaned = ANSI_RE.sub("", raw).replace("\r", "\n")
+    lines = [line.rstrip() for line in cleaned.splitlines() if line.strip()]
+    return {
+        "team_id": team_id,
+        "status": status,
+        "stage": _run_stage(status, lines),
+        "lines": lines[-max(1, min(line_limit, 500)) :],
+        "log": path.name if path is not None else None,
+        "updated_at": updated_at,
+        "active": status in ACTIVE_STATUSES,
+    }
 
 
 def run_job(team_id: str) -> None:
@@ -908,6 +980,25 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        if path.startswith("/api/submissions/") and path.endswith("/log"):
+            parts = path.strip("/").split("/")
+            if len(parts) != 4:
+                self.api_error(ApiError(404, "not found"))
+                return
+            team_id = safe_team_id(parts[2])
+            submission = read_submission(team_id)
+            if not submission:
+                self.api_error(ApiError(404, f"submission {team_id} not found"))
+                return
+            query = parse_qs(urlparse(self.path).query)
+            try:
+                line_limit = int(query.get("lines", ["160"])[0])
+            except ValueError:
+                line_limit = 160
+            self.send_json(
+                200, job_log_payload(team_id, str(submission.get("status") or "PENDING"), line_limit)
+            )
             return
         if path.startswith("/api/submissions/"):
             team_id = safe_team_id(path.rsplit("/", 1)[-1])
