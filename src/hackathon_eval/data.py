@@ -937,6 +937,8 @@ def _download_target(hub_path: str, split: str) -> str | None:
     """Where one published file lands in the local data/ tree; None skips it (README cards)."""
     if hub_path == "README.md":
         return None  # the repo keeps its own tracked data/README.md, never the Hub card
+    if Path(hub_path).name.startswith("."):
+        return None  # Hub housekeeping files (.gitattributes, cache metadata)
     parts = Path(hub_path).parts
     if split == "train":
         if hub_path == PUBLIC_MANIFEST_HUB_PATH:
@@ -1030,7 +1032,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("load with:")
             print(f'  load_dataset("{info["train_repo"]}", revision="{info["tag"]}")')
             print(
-                f'  load_dataset("{info["holdout_repo"]}", revision="{info["tag"]}", token=True)'
+                f'  load_dataset("{info["holdout_repo"]}", revision="{info["tag"]}", '
+                'split="holdout", token=True)'
             )
             return 0
         if args.command == "download":

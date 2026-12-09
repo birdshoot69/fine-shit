@@ -431,6 +431,20 @@ def test_download_reassembles_the_tree_and_verifies(tmp_path, monkeypatch):
     assert info["summary"]["train"] == 2 and info["summary"]["holdout"] == 1
 
 
+def test_download_skips_hub_housekeeping_files(tmp_path, monkeypatch):
+    """.gitattributes and the card never land in the assembled tree."""
+    root = tmp_path / "data"
+    _write_full_split_tree(root)
+    use_fake_hub(monkeypatch)
+    publish_split(output_dir=root, train_repo="me/train", holdout_repo="me/holdout", tag="split-v1")
+    _FakeHfApi.files["me/train"][".gitattributes"] = b"* text=auto"
+    _FakeHfApi.files["me/holdout"][".gitattributes"] = b"* text=auto"
+    fresh = tmp_path / "fresh"
+    download_split(_artifact_config(), output_dir=fresh)
+    assert not (fresh / ".gitattributes").exists()
+    assert not (fresh / "README.md").exists()
+
+
 def test_download_requires_an_artifact(tmp_path):
     config = ChallengeConfig.model_validate(challenge_dict())
     with pytest.raises(DataError, match="data_artifact"):
