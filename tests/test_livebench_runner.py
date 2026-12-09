@@ -48,8 +48,8 @@ def test_inspect_command_matches_the_spec():
         config=config(),
         log_dir="results/runs/team_alpha/inspect_logs/instruction_following",
     )
-    assert command == [
-        "inspect",
+    assert Path(command[0]).name == "inspect"
+    assert command[1:] == [
         "eval",
         "inspect_evals/livebench",
         "--model",
@@ -62,6 +62,8 @@ def test_inspect_command_matches_the_spec():
         "0.95",
         "--max-connections",
         "16",
+        "-M",
+        "lazy_init=false",
         "--log-dir",
         "results/runs/team_alpha/inspect_logs/instruction_following",
         "-T",

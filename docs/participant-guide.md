@@ -85,9 +85,11 @@ notes: "Merged GRPO checkpoint, half precision."
 ```
 
 `model_source` is a path relative to the submission directory, and it must stay inside it: `..`, an
-absolute path or a symlink that resolves elsewhere is refused. The directory must contain `config.json`
-and one or more `*.safetensors` files. `submissions/team_example/` is this shape, with the weights
-deliberately absent.
+absolute path or a symlink that resolves elsewhere is refused. The directory must contain `config.json`,
+`tokenizer_config.json`, `tokenizer.json` and one or more `*.safetensors` files; vLLM serves the
+directory directly, so a checkpoint without tokenizer files fails at evaluation even though the
+structural checks pass. `submissions/team_example/` is this shape, with the weights deliberately
+absent.
 
 ### `lora_adapter` — an adapter against the challenge base model
 

@@ -75,8 +75,8 @@ def test_serve_command_for_a_merged_checkpoint():
         team_id="team_alpha",
         vllm=settings(8000, max_model_len=8192, gpu_memory_utilization=0.85, dtype="bfloat16"),
     )
-    assert command == [
-        "vllm",
+    assert os.path.basename(command[0]) == "vllm"
+    assert command[1:] == [
         "serve",
         "/models/team_alpha",
         "--host",
@@ -101,8 +101,8 @@ def test_serve_command_for_a_lora_adapter():
         vllm=settings(8000, max_model_len=8192, gpu_memory_utilization=0.85, dtype="bfloat16"),
         adapter_ref="/models/adapter",
     )
-    assert command == [
-        "vllm",
+    assert os.path.basename(command[0]) == "vllm"
+    assert command[1:] == [
         "serve",
         "Qwen/Qwen3-0.6B",
         "--enable-lora",
@@ -164,6 +164,26 @@ def test_context_manager_terminates_the_process_on_normal_exit(tmp_path):
     assert not port_is_open("127.0.0.1", port)
     assert not process_exists(pid)
     assert "mock: serving" in (tmp_path / "vllm.log").read_text()
+
+
+def test_peak_vram_survives_teardown(tmp_path, monkeypatch):
+    """The recorded peak must outlive stop(); result writers read it after the with block."""
+    import hackathon_eval.vllm_manager as manager
+
+    monkeypatch.setattr(manager, "read_gpu_memory_used_mb", lambda: 1234)
+    port = free_port()
+    server = VLLMServer(
+        vllm=settings(port),
+        team_id="team_alpha",
+        log_path=tmp_path / "vllm.log",
+        command=mock_command(port),
+        poll_interval_sec=0.05,
+        teardown_grace_sec=1.0,
+    )
+    with server:
+        time.sleep(0.1)
+        assert server.peak_vram_mb == 1234
+    assert server.peak_vram_mb == 1234
 
 
 def test_context_manager_terminates_the_process_on_exception(tmp_path):

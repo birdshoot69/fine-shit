@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,8 +49,9 @@ def build_inspect_command(
     """The exact ``inspect eval inspect_evals/livebench`` invocation of SPEC.md §4.3."""
     livebench = config.benchmarks.livebench
     decoding = config.decoding
+    inspect_executable = Path(sys.executable).with_name("inspect")
     command = [
-        "inspect",
+        str(inspect_executable) if inspect_executable.is_file() else "inspect",
         "eval",
         "inspect_evals/livebench",
         "--model",
@@ -62,6 +64,8 @@ def build_inspect_command(
         f"{decoding.top_p:g}",
         "--max-connections",
         str(livebench.max_connections),
+        "-M",
+        "lazy_init=false",
         "--log-dir",
         str(log_dir),
         "-T",
@@ -185,18 +189,22 @@ def load_holdout_ids(path: str | None) -> dict[str, list[str]] | None:
 def parse_eval_log(path: Path | str) -> dict[str, Any]:
     """Read one ``.eval`` / ``.json`` log; prefers ``inspect_ai.log.read_eval_log`` when present."""
     log_path = Path(path)
-    payload: dict[str, Any]
+    payload: dict[str, Any] | None = None
     try:
         from inspect_ai.log import read_eval_log
     except Exception:  # noqa: BLE001 - inspect is an optional dependency
         read_eval_log = None
     if read_eval_log is not None:
-        log = read_eval_log(str(log_path))
-        if hasattr(log, "model_dump"):
-            payload = log.model_dump()
+        try:
+            log = read_eval_log(str(log_path))
+        except Exception:  # noqa: BLE001 - fixture logs are plain JSON
+            payload = None
         else:
-            payload = json.loads(log.model_dump_json())
-    else:
+            if hasattr(log, "model_dump"):
+                payload = log.model_dump()
+            else:
+                payload = json.loads(log.model_dump_json())
+    if payload is None:
         payload = json.loads(log_path.read_text(encoding="utf-8"))
     return {
         "score": extract_score(payload),

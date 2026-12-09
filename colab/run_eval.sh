@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# The thin wrapper the notebook calls, so no harness logic lives in a cell.
+# The thin in-VM wrapper called by colab/run_evaluation.py; it also works on a local GPU.
 #
+#   bash colab/run_eval.sh validate <submission.yaml>
+#   bash colab/run_eval.sh validate-all
 #   bash colab/run_eval.sh baseline  [--smoke-test] [--force]
 #   bash colab/run_eval.sh run <team_id> [--smoke-test] [--force]
 #   bash colab/run_eval.sh run-all   [--smoke-test] [--force] [--continue-on-error]
@@ -20,6 +22,8 @@ usage() {
   cat <<'MSG'
 usage: bash colab/run_eval.sh <command> [args...]
 
+  validate <submission.yaml>
+  validate-all (every submissions/*/submission.yaml, skipping _* directories)
   baseline  [--smoke-test] [--force]
   run <team_id> [--smoke-test] [--force]
   run-all   [--smoke-test] [--force] [--continue-on-error]
@@ -42,6 +46,22 @@ fi
 shift
 
 case "$command" in
+  validate)
+    exec "$PY" -m hackathon_eval.cli validate \
+      --config "$CONFIG" --output-dir "$OUTPUT_DIR" "$@"
+    ;;
+  validate-all)
+    status=0
+    for manifest in submissions/*/submission.yaml; do
+      [ -e "$manifest" ] || continue
+      case "$(basename "$(dirname "$manifest")")" in
+        _*) continue ;;
+      esac
+      "$PY" -m hackathon_eval.cli validate "$manifest" \
+        --config "$CONFIG" --output-dir "$OUTPUT_DIR" || status=1
+    done
+    exit "$status"
+    ;;
   baseline|run|run-all|leaderboard)
     exec "$PY" -m hackathon_eval.cli "$command" \
       --config "$CONFIG" --output-dir "$OUTPUT_DIR" "$@"

@@ -56,7 +56,7 @@ function renderFileSummary() {
     help.innerHTML =
       weightKind() === "lora"
         ? 'LoRA needs <span class="mono">adapter_config.json</span> and <span class="mono">adapter_model*.safetensors</span>.'
-        : 'Complete weights need <span class="mono">config.json</span> and <span class="mono">*.safetensors</span>.';
+        : 'Complete weights need <span class="mono">config.json</span>, <span class="mono">tokenizer_config.json</span>, <span class="mono">tokenizer.json</span> and <span class="mono">*.safetensors</span>.';
   } else {
     help.innerHTML = `${files.length} file${files.length === 1 ? "" : "s"} selected · ${formatBytes(total)} to upload.`;
   }
@@ -141,13 +141,19 @@ function validate(values, files) {
       if (!names.some((name) => name.endsWith(".safetensors"))) {
         errors.push("Complete weights need at least one *.safetensors file.");
       }
+      if (!names.includes("tokenizer_config.json")) {
+        errors.push("Complete weights need tokenizer_config.json so vLLM can serve them.");
+      }
+      if (!names.includes("tokenizer.json")) {
+        errors.push("Complete weights need tokenizer.json so vLLM can serve them.");
+      }
     }
   }
 
   for (const file of files) {
     const lower = file.name.toLowerCase();
-    if (!lower.endsWith(".safetensors") && !lower.endsWith(".json")) {
-      errors.push(`"${file.name}" is not a safetensors or JSON file.`);
+    if (!lower.endsWith(".safetensors") && !lower.endsWith(".json") && !lower.endsWith(".txt")) {
+      errors.push(`"${file.name}" is not a safetensors, JSON or text file.`);
     }
   }
 

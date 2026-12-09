@@ -42,3 +42,7 @@ web/data/
 # Training exports and checkpoints
 training/export/
 training/runs/
+
+# Artifacts downloaded from a Colab run and its local logs
+results-colab/
+.cuda-stub/

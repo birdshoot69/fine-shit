@@ -1,10 +1,21 @@
 #!/usr/bin/env bash
-# Cell 1 gate: prove a GPU is attached and that it can do what this harness needs.
+# In-VM runtime gate: prove a GPU is attached and that the harness interpreter can use it.
+# Called by colab/run_evaluation.py.
 #
-# The harness itself never assumes a specific card; the profile in configs/challenge.colab-t4.yaml
-# does (float16, because Turing has no bfloat16). This script fails loudly, with the exact Colab
-# instruction, before anything is installed.
+# After setup_colab.sh this checks .venv/bin/python, the interpreter that actually runs vLLM; before
+# setup it falls back to Colab's python3. The harness itself never assumes a specific card; the T4
+# profile in configs/challenge.colab-t4.yaml does (float16, because Turing has no bfloat16).
 set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PY="${PYTHON:-$REPO_ROOT/.venv/bin/python}"
+REQUIRE_TORCH=1
+if [ ! -x "$PY" ]; then
+  PY=python3
+  REQUIRE_TORCH=0
+  echo "note: .venv is not built yet; checking torch in $PY (run setup_colab.sh first)"
+fi
+echo "interpreter: $PY"
 
 echo "== nvidia-smi =="
 if ! command -v nvidia-smi >/dev/null 2>&1; then
@@ -16,13 +27,17 @@ MSG
 fi
 nvidia-smi || { echo "nvidia-smi failed" >&2; exit 1; }
 
-python3 - <<'PY'
+REQUIRE_TORCH="$REQUIRE_TORCH" "$PY" - <<'PY'
+import os
 import sys
 
 try:
     import torch
-except Exception as exc:  # noqa: BLE001 - the kernel may have no torch, that is fine
-    print(f"torch is not importable in the kernel ({exc}); nvidia-smi above is the check.")
+except Exception as exc:  # noqa: BLE001 - a bare kernel may have no torch
+    print(f"torch is not importable in {sys.executable} ({exc})")
+    if os.environ.get("REQUIRE_TORCH") == "1":
+        raise SystemExit(1)
+    print("nvidia-smi above is the check.")
     raise SystemExit(0)
 
 if not torch.cuda.is_available():

@@ -9,7 +9,7 @@ scored programmatically, and ranked on a single leaderboard. No LLM judge is use
 | --- | --- |
 | Base model (fixed) | `Qwen/Qwen3-0.6B` |
 | Parameter limit | strictly under 1B total parameters (base + adapter for a LoRA) |
-| Accepted weight formats | merged Hugging Face checkpoint (`config.json` + `*.safetensors`) or a PEFT LoRA adapter (`adapter_config.json` + `adapter_model*.safetensors`) |
+| Accepted weight formats | merged Hugging Face checkpoint (`config.json` + `*.safetensors`; local uploads also need `tokenizer_config.json` + `tokenizer.json`) or a PEFT LoRA adapter (`adapter_config.json` + `adapter_model*.safetensors`) |
 | Not accepted | any other base model, quantized weights, GGUF, ONNX, or a repository that requires `trust_remote_code` |
 
 The base model is chosen by the organizer and is not negotiable: every submission must be a
@@ -211,6 +211,19 @@ See [training/README.md](training/README.md) for the export layout.
 
 `results/` contains `baseline.json`, `runs/<team_id>/result.json`, raw traces for each suite,
 `vllm.log`, and the published `LEADERBOARD.md`, `leaderboard.csv` and `summary.json`.
+
+## Held-out evaluation on Colab
+
+From a clean, pushed checkout:
+
+```bash
+bash colab/run_on_colab.sh                 # full holdout evaluation on a T4
+bash colab/run_on_colab.sh --smoke-test    # quick wiring run
+```
+
+The launcher uses the Colab CLI (`colab run --gpu T4`), clones the current commit on a fresh VM,
+prepares and verifies the 70/30 split, runs the full baseline and batch on the holdout side, and
+downloads the results archive. See [docs/judging-day.md](docs/judging-day.md).
 
 ## Web UI
 

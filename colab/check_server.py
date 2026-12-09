@@ -1,4 +1,4 @@
-"""Cell 4: prove vLLM loads the configured model at the profile's dtype, then tear it down.
+"""In-VM check: prove vLLM loads the configured model at the profile's dtype, then tear it down.
 
 Nothing here knows about scoring. It is the wiring check: model download, vLLM startup on the
 T4 profile (float16), the /health and /v1/models probe, peak VRAM, and a clean teardown.

@@ -1,8 +1,7 @@
-"""The Colab layer: script syntax, notebook wiring, and the two wrappers that matter."""
+"""The Colab layer: shell syntax, the remote launcher, and the evaluation wrapper."""
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -12,7 +11,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 COLAB = REPO / "colab"
-NOTEBOOK = COLAB / "hackathon_eval_colab.ipynb"
 
 
 def _run(script: str, *arguments: str, env: dict[str, str] | None = None):
@@ -32,54 +30,54 @@ def test_every_script_parses(script):
     assert completed.returncode == 0, completed.stderr
 
 
-def test_notebook_is_valid_json_with_cells():
-    payload = json.loads(NOTEBOOK.read_text())
-    assert payload["nbformat"] == 4
-    assert len(payload["cells"]) >= 15
-    assert {cell["cell_type"] for cell in payload["cells"]} == {"markdown", "code"}
-
-
-def test_notebook_only_calls_repository_scripts():
-    payload = json.loads(NOTEBOOK.read_text())
-    joined = "\n".join(
-        "".join(cell["source"]) for cell in payload["cells"] if cell["cell_type"] == "code"
+def test_evaluation_script_help():
+    completed = subprocess.run(
+        [sys.executable, str(COLAB / "run_evaluation.py"), "--help"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=120,
     )
-    for relative in (
-        "colab/setup_colab.sh",
-        "colab/run_eval.sh",
-        "colab/check_runtime.sh",
-        "colab/link_results.sh",
-        "colab/check_server.py",
-        "colab/env_report.py",
-    ):
-        assert relative in joined, relative
-        assert (REPO / relative).is_file(), relative
+    assert completed.returncode == 0, completed.stderr
+    for fragment in ("--smoke-test", "--teams", "--workdir", "--config"):
+        assert fragment in completed.stdout, fragment
+    assert "holdout" in completed.stdout.lower()
 
 
-def test_notebook_covers_the_documented_flow():
-    payload = json.loads(NOTEBOOK.read_text())
-    joined = "\n".join("".join(cell["source"]) for cell in payload["cells"])
-    for fragment in (
-        "Runtime -> Change runtime type -> T4 GPU",
-        "compute capability",
-        "git clone https://github.com/birdshoot69/fine-shit.git",
-        "run_eval.sh baseline --smoke-test",
-        "run_eval.sh run team_example --smoke-test",
-        "run_eval.sh run-all",
-        "run_eval.sh leaderboard",
-        "LEADERBOARD.md",
-        "same session",
-    ):
-        assert fragment in joined, fragment
+def test_launcher_uses_the_colab_run_command():
+    text = (COLAB / "run_on_colab.sh").read_text(encoding="utf-8")
+    assert "colab " in text and " run" in text
+    assert "--gpu" in text
+    assert "colab/run_evaluation.py" in text
+    assert "results.tar.gz" in text
 
 
-def test_notebook_does_not_import_the_harness():
-    payload = json.loads(NOTEBOOK.read_text())
-    joined = "\n".join(
-        "".join(cell["source"]) for cell in payload["cells"] if cell["cell_type"] == "code"
+def test_launcher_dry_run_lists_the_colab_command():
+    completed = subprocess.run(
+        ["bash", str(COLAB / "run_on_colab.sh"), "--smoke-test"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=dict(os.environ, DRY_RUN="1"),
     )
-    assert "from hackathon_eval" not in joined
-    assert "import hackathon_eval" not in joined
+    assert completed.returncode == 0, completed.stderr
+    assert "colab run --gpu T4" in completed.stdout
+    assert "colab/run_evaluation.py" in completed.stdout
+    assert "--smoke-test" in completed.stdout
+
+
+def test_evaluation_script_does_not_import_the_harness():
+    import ast
+
+    text = (COLAB / "run_evaluation.py").read_text(encoding="utf-8")
+    modules = set()
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module.split(".")[0])
+    assert "hackathon_eval" not in modules
 
 
 def test_run_eval_rejects_an_unknown_command():
@@ -109,6 +107,36 @@ def test_run_eval_always_passes_the_t4_config(tmp_path):
     assert arguments[arguments.index("--output-dir") + 1] == "results"
 
 
+def test_run_eval_passes_validate_through(tmp_path):
+    log = tmp_path / "args.log"
+    fake = tmp_path / "python"
+    fake.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> {log}\n')
+    fake.chmod(0o755)
+    completed = _run(
+        "run_eval.sh",
+        "validate",
+        "submissions/team_example/submission.yaml",
+        env=dict(os.environ, PYTHON=str(fake)),
+    )
+    assert completed.returncode == 0, completed.stderr
+    arguments = log.read_text().split()
+    assert arguments[:3] == ["-m", "hackathon_eval.cli", "validate"]
+    assert arguments[arguments.index("--config") + 1] == "configs/challenge.colab-t4.yaml"
+    assert arguments[-1] == "submissions/team_example/submission.yaml"
+
+
+def test_run_eval_validate_all_skips_template_directories(tmp_path):
+    log = tmp_path / "args.log"
+    fake = tmp_path / "python"
+    fake.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> {log}\n')
+    fake.chmod(0o755)
+    completed = _run("run_eval.sh", "validate-all", env=dict(os.environ, PYTHON=str(fake)))
+    assert completed.returncode == 0, completed.stderr
+    logged = log.read_text()
+    assert "submissions/team_example/submission.yaml" in logged
+    assert "_template" not in logged
+
+
 def test_setup_colab_is_idempotent(tmp_path):
     stub_dir = tmp_path / "bin"
     stub_dir.mkdir()
@@ -117,19 +145,62 @@ def test_setup_colab_is_idempotent(tmp_path):
     uv_stub.write_text(f'#!/usr/bin/env bash\necho "$@" >> {uv_log}\nexit 0\n')
     uv_stub.chmod(0o755)
     venv = tmp_path / "venv"
-    venv.mkdir()
-    environment = dict(os.environ, PATH=f"{stub_dir}:{os.environ['PATH']}", VENV=str(venv))
+    (venv / "bin").mkdir(parents=True)
+    fake_python = venv / "bin" / "python"
+    fake_python.write_text("#!/usr/bin/env bash\nexit 0\n")
+    fake_python.chmod(0o755)
+    environment = dict(
+        os.environ,
+        PATH=f"{stub_dir}:{os.environ['PATH']}",
+        VENV=str(venv),
+        SKIP_DATA="1",
+    )
 
-    _run("setup_colab.sh", env=environment)
+    first = _run("setup_colab.sh", env=environment)
+    assert first.returncode == 0, first.stderr
     assert uv_log.is_file()
     assert "pip install" in uv_log.read_text()
     assert (venv / ".colab-setup").is_file()
 
     uv_log.unlink()
     second = _run("setup_colab.sh", env=environment)
+    assert second.returncode == 0, second.stderr
     second_calls = uv_log.read_text() if uv_log.is_file() else ""
     assert "pip install" not in second_calls
     assert "already installed" in second.stdout
+    assert (venv / ".colab-setup").is_file()
+
+
+def test_setup_colab_replaces_a_broken_venv_directory(tmp_path):
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    uv_log = tmp_path / "uv.log"
+    uv_stub = stub_dir / "uv"
+    uv_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$@" >> {uv_log}\n'
+        'if [ "${1:-}" = "venv" ]; then\n'
+        '  mkdir -p "$VENV/bin"\n'
+        '  printf \'#!/usr/bin/env bash\\nexit 0\\n\' > "$VENV/bin/python"\n'
+        '  chmod +x "$VENV/bin/python"\n'
+        "fi\n"
+        "exit 0\n"
+    )
+    uv_stub.chmod(0o755)
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    (venv / "junk").write_text("not a virtual environment")
+    environment = dict(
+        os.environ,
+        PATH=f"{stub_dir}:{os.environ['PATH']}",
+        VENV=str(venv),
+        SKIP_DATA="1",
+    )
+
+    completed = _run("setup_colab.sh", env=environment)
+    assert completed.returncode == 0, completed.stderr
+    assert "venv --python 3.11" in uv_log.read_text()
+    assert not (venv / "junk").is_file()
     assert (venv / ".colab-setup").is_file()
 
 

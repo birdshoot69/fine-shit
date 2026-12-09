@@ -19,6 +19,15 @@ const TYPE_LABELS = {
   lora_adapter: "LoRA",
 };
 
+function actionButtons(teamId) {
+  const id = escapeHtml(teamId);
+  return `<div class="row-actions">
+    <button type="button" class="text-button" data-action="check" data-team="${id}">Check</button>
+    <button type="button" class="text-button" data-action="evaluate" data-team="${id}">Evaluate</button>
+    <button type="button" class="text-button" data-action="remove" data-team="${id}">Remove</button>
+  </div>`;
+}
+
 function normalize(payload) {
   const metrics = payload.metrics || {};
   const scoring = payload.scoring || {};
@@ -56,7 +65,7 @@ function renderScored() {
   const rows = filteredRows();
   tableCount.textContent = `${rows.length} entr${rows.length === 1 ? "y" : "ies"}`;
   if (rows.length === 0) {
-    body.innerHTML = '<tr><td colspan="9" class="empty">No scored teams match the current filters.</td></tr>';
+    body.innerHTML = '<tr><td colspan="10" class="empty">No scored teams match the current filters.</td></tr>';
     return;
   }
   body.innerHTML = rows
@@ -72,6 +81,7 @@ function renderScored() {
         <td class="num col-retention">${formatPct(row.retention)}</td>
         <td class="num col-tps">${formatNumber(row.tps, 1)}</td>
         <td><span class="badge good">Scored</span>${flags}</td>
+        <td>${actionButtons(row.team_id)}</td>
       </tr>`;
     })
     .join("");
@@ -114,11 +124,7 @@ function renderQueue(data) {
       const source = submission?.model_source || "—";
       const detail = item.detail || "—";
       const actions = submission
-        ? `<div class="row-actions">
-             <button type="button" class="text-button" data-action="check" data-team="${escapeHtml(item.team_id)}">Check</button>
-             <button type="button" class="text-button" data-action="evaluate" data-team="${escapeHtml(item.team_id)}">Evaluate</button>
-             <button type="button" class="text-button" data-action="remove" data-team="${escapeHtml(item.team_id)}">Remove</button>
-           </div>`
+        ? actionButtons(item.team_id)
         : '<span class="muted small">no submission record</span>';
       const badgeClass = item.status === "SUCCESS" || item.status === "VALIDATED" ? "good" : "pending";
       return `<tr>
@@ -154,7 +160,8 @@ function renderBaseline(data) {
     ? Object.values(metrics.livebench_scopes)
     : [];
   const scope = livebenchScopes.includes("holdout") ? "holdout" : "full source";
-  dataNote.innerHTML = `Baseline: <span class="mono">${escapeHtml(baseline.base_model || "base model")}</span> on ${escapeHtml(hardware.gpu_name || "unknown GPU")}, ${escapeHtml(baseline.dtype || "unknown dtype")} — LiveBench ${formatNumber(metrics.livebench_avg, 4)} (${escapeHtml(scope)}), retention ${formatPct(metrics.retention_accuracy)}, ${formatNumber(metrics.median_tps, 1)} tok/s.`;
+  const smoke = baseline.smoke_test ? " (smoke test — evaluations run in smoke mode)" : "";
+  dataNote.innerHTML = `Baseline: <span class="mono">${escapeHtml(baseline.base_model || "base model")}</span> on ${escapeHtml(hardware.gpu_name || "unknown GPU")}, ${escapeHtml(baseline.dtype || "unknown dtype")} — LiveBench ${formatNumber(metrics.livebench_avg, 4)} (${escapeHtml(scope)}), retention ${formatPct(metrics.retention_accuracy)}, ${formatNumber(metrics.median_tps, 1)} tok/s${escapeHtml(smoke)}.`;
 }
 
 function populateTechniques(rows) {
@@ -196,13 +203,13 @@ async function load() {
     setPolling(active);
   } catch (error) {
     console.error(error);
-    body.innerHTML = `<tr><td colspan="9" class="empty">Could not load results: ${escapeHtml(error.message)}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="10" class="empty">Could not load results: ${escapeHtml(error.message)}</td></tr>`;
     queueBody.innerHTML = '<tr><td colspan="7" class="empty">Could not load queue.</td></tr>';
     setPolling(false);
   }
 }
 
-queueBody.addEventListener("click", async (event) => {
+async function handleAction(event) {
   const button = event.target.closest("button[data-action]");
   if (!button) return;
   const teamId = button.dataset.team;
@@ -214,10 +221,14 @@ queueBody.addEventListener("click", async (event) => {
       await api.delete(`/api/submissions/${encodeURIComponent(teamId)}`);
       toast.success("Submission removed", { description: teamId });
     } else {
-      await api.post(`/api/submissions/${encodeURIComponent(teamId)}/${action}`);
-      toast.info(action === "check" ? "Validation started" : "Evaluation started", {
-        description: teamId,
-      });
+      const response = await api.post(`/api/submissions/${encodeURIComponent(teamId)}/${action}`);
+      if (response?.status === "BUSY") {
+        toast.info("A job is already running", { description: teamId });
+      } else {
+        toast.info(action === "check" ? "Validation started" : "Evaluation started", {
+          description: teamId,
+        });
+      }
     }
     await load();
   } catch (error) {
@@ -226,7 +237,10 @@ queueBody.addEventListener("click", async (event) => {
   } finally {
     button.disabled = false;
   }
-});
+}
+
+queueBody.addEventListener("click", handleAction);
+body.addEventListener("click", handleAction);
 
 search.addEventListener("input", renderScored);
 techniqueFilter.addEventListener("valuechange", (event) => {

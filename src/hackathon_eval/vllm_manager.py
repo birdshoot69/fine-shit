@@ -13,6 +13,7 @@ import shlex
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -278,6 +279,12 @@ def extra_serve_args(environ: Mapping[str, str] | None = None) -> list[str]:
     return shlex.split(raw) if raw else []
 
 
+def tool_command(name: str) -> str:
+    """Prefer the console script next to the running interpreter over ``$PATH``."""
+    candidate = Path(sys.executable).with_name(name)
+    return str(candidate) if candidate.is_file() else name
+
+
 def build_serve_command(
     *,
     model_ref: str,
@@ -287,7 +294,7 @@ def build_serve_command(
     extra_args: Sequence[str] = (),
 ) -> list[str]:
     """The ``vllm serve`` argv of SPEC.md §4.2, with every dial taken from the config."""
-    command = ["vllm", "serve", model_ref]
+    command = [tool_command("vllm"), "serve", model_ref]
     if adapter_ref is not None:
         command += [
             "--enable-lora",
@@ -343,6 +350,7 @@ class VLLMServer:
     _process: subprocess.Popen | None = field(default=None, init=False, repr=False)
     _log_file: Any = field(default=None, init=False, repr=False)
     _monitor: VramMonitor | None = field(default=None, init=False, repr=False)
+    _peak_vram_mb: int | None = field(default=None, init=False)
 
     @property
     def base_url(self) -> str:
@@ -363,7 +371,9 @@ class VLLMServer:
     @property
     def peak_vram_mb(self) -> int | None:
         monitor = self._monitor or self.vram_monitor
-        return monitor.peak_vram_mb if monitor is not None else None
+        if monitor is not None:
+            return monitor.peak_vram_mb
+        return self._peak_vram_mb
 
     def argv(self) -> list[str]:
         if self.command is not None:
@@ -455,7 +465,7 @@ class VLLMServer:
         monitor = self._monitor
         self._monitor = None
         if monitor is not None:
-            monitor.stop()
+            self._peak_vram_mb = monitor.stop()
         process = self._process
         self._process = None
         try:

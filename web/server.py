@@ -101,6 +101,12 @@ def init_db() -> None:
             """
         )
     import_results()
+    with connect() as conn:
+        conn.execute(
+            "UPDATE submissions SET status = 'PENDING', detail = ?, updated_at = ? "
+            "WHERE status IN ('CHECKING', 'RUNNING', 'QUEUED')",
+            ("server restarted during a job; re-check or evaluate", utc_now()),
+        )
 
 
 def row_to_submission(row: sqlite3.Row) -> dict:
@@ -169,6 +175,11 @@ def read_result(team_id: str) -> dict | None:
     return payload
 
 
+def delete_result_row(team_id: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM results WHERE team_id = ?", (team_id,))
+
+
 def set_status(team_id: str, status: str, detail: str | None = None) -> None:
     with connect() as conn:
         conn.execute(
@@ -229,22 +240,47 @@ def upsert_result(team_id: str, payload: dict) -> None:
         )
 
 
-def import_result_file(path: Path) -> dict | None:
+def import_result_file(path: Path, *, refresh_status: bool = True) -> dict | None:
     try:
         payload = result_payload(path.read_text(encoding="utf-8"))
     except (OSError, TypeError, ValueError, json.JSONDecodeError):
         return None
     team_id = str(payload.get("team_id") or path.parent.name)
+    payload.setdefault("team_id", team_id)
+    if not refresh_status and read_result(team_id) == payload:
+        return payload
     upsert_result(team_id, payload)
     return payload
 
 
-def import_results() -> None:
+def import_results(*, refresh_status: bool = True) -> None:
+    """Make the SQLite result cache match ``results/runs/*/result.json``.
+
+    Files are the source of truth: a row whose file has disappeared is removed, so the web
+    leaderboard cannot keep a score the harness has already dropped.
+    """
     runs = RESULTS_DIR / "runs"
     if not runs.is_dir():
         return
+    seen: set[str] = set()
     for path in sorted(runs.glob("*/result.json")):
-        import_result_file(path)
+        seen.add(path.parent.name)
+        payload = import_result_file(path, refresh_status=refresh_status)
+        if payload is not None:
+            seen.add(str(payload.get("team_id") or path.parent.name))
+    with connect() as conn:
+        stale = [
+            row["team_id"]
+            for row in conn.execute("SELECT team_id FROM results").fetchall()
+            if row["team_id"] not in seen
+        ]
+        for team_id in stale:
+            conn.execute("DELETE FROM results WHERE team_id = ?", (team_id,))
+            conn.execute(
+                "UPDATE submissions SET status = 'PENDING', detail = ?, updated_at = ? "
+                "WHERE team_id = ? AND status NOT IN ('CHECKING', 'RUNNING')",
+                ("result file is missing; re-check or evaluate", utc_now(), team_id),
+            )
 
 
 def baseline_payload() -> dict | None:
@@ -258,19 +294,40 @@ def baseline_payload() -> dict | None:
     return payload if isinstance(payload, dict) else None
 
 
+def evaluation_baseline_error() -> str | None:
+    if baseline_payload() is None:
+        return (
+            "results/baseline.json is missing or unreadable; run hackathon-eval baseline "
+            "on the judging GPU first"
+        )
+    return None
+
+
+def baseline_is_smoke() -> bool:
+    baseline = baseline_payload()
+    return bool(baseline and baseline.get("smoke_test"))
+
+
 def leaderboard_payload() -> dict:
+    import_results(refresh_status=False)
     results = read_results()
     submissions = read_submissions()
     by_team = {str(item.get("team_id")): item for item in results}
     scored = [item for item in results if item.get("status") == "SUCCESS"]
-    failed = [item for item in results if item.get("status") != "SUCCESS"]
     pending = []
     for submission in submissions:
         team_id = submission["team_id"]
         result = by_team.get(team_id)
-        if result is None or result.get("status") != "SUCCESS":
-            if result is None:
-                pending.append(submission)
+        # A submission is queued when it has never produced a result, or when a re-check or
+        # re-evaluation is currently running (even if an older result is still displayed).
+        if result is None or submission.get("status") in ACTIVE_STATUSES:
+            pending.append(submission)
+    pending_ids = {submission["team_id"] for submission in pending}
+    failed = [
+        item
+        for item in results
+        if item.get("status") != "SUCCESS" and str(item.get("team_id")) not in pending_ids
+    ]
     def number(value):
         try:
             return float(value)
@@ -322,7 +379,7 @@ def job_command(action: str, team_id: str) -> list[str]:
             str(RESULTS_DIR),
         ]
     if action == "evaluate":
-        return base + [
+        command = base + [
             "run",
             team_id,
             "--force",
@@ -331,6 +388,9 @@ def job_command(action: str, team_id: str) -> list[str]:
             "--output-dir",
             str(RESULTS_DIR),
         ]
+        if baseline_is_smoke():
+            command.append("--smoke-test")
+        return command
     raise ValueError(f"unknown action {action!r}")
 
 
@@ -347,15 +407,24 @@ def tail(text: str, limit: int = 1200) -> str:
 def run_job(team_id: str, action: str) -> None:
     result_path = RESULTS_DIR / "runs" / team_id / "result.json"
     try:
-        if action in {"check", "evaluate"} and result_path.exists():
+        if action == "evaluate" and result_path.exists():
             result_path.unlink()
+        if action == "check":
+            # A successful validation writes no result file. Clear a stale validation failure
+            # so a fixed submission leaves the failed queue, but never drop a scored result.
+            existing = read_result(team_id)
+            if existing is not None and existing.get("status") == "FAILED_VALIDATION":
+                result_path.unlink(missing_ok=True)
+                delete_result_row(team_id)
         cmd = job_command(action, team_id)
         log_path = job_log_path(team_id, action)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         source = str(REPO_ROOT / "src")
-        existing = env.get("PYTHONPATH")
-        env["PYTHONPATH"] = source + (os.pathsep + existing if existing else "")
+        existing_pythonpath = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = source + (
+            os.pathsep + existing_pythonpath if existing_pythonpath else ""
+        )
         def invoke():
             with log_path.open("w", encoding="utf-8") as log:
                 return subprocess.run(
@@ -423,6 +492,8 @@ def start_job(team_id: str, action: str) -> bool:
     with _jobs_lock:
         if team_id in _jobs:
             return False
+        if read_submission(team_id) is None:
+            return False
         _jobs[team_id] = action
     set_status(team_id, "CHECKING" if action == "check" else "RUNNING", f"{action} started")
     thread = threading.Thread(target=run_job, args=(team_id, action), daemon=True)
@@ -459,8 +530,8 @@ def safe_filename(value: str) -> str:
     name = Path(value or "").name
     if not name or name in {".", ".."}:
         raise ApiError(400, "uploaded file has no usable name")
-    if not name.lower().endswith((".safetensors", ".json")):
-        raise ApiError(400, f"{name}: only .safetensors and .json files are accepted")
+    if not name.lower().endswith((".safetensors", ".json", ".txt")):
+        raise ApiError(400, f"{name}: only .safetensors, .json and .txt files are accepted")
     return name
 
 
@@ -539,6 +610,27 @@ def yaml_manifest(fields: dict[str, str]) -> dict:
     return manifest
 
 
+def upload_requirement_error(
+    submission_type: str, is_local: bool, names: list[str]
+) -> str | None:
+    lower = [name.lower() for name in names]
+    if submission_type == "local_weights":
+        if "config.json" not in lower:
+            return "local_weights needs config.json"
+        if not any(name.endswith(".safetensors") for name in lower):
+            return "local_weights needs at least one .safetensors file"
+        if "tokenizer_config.json" not in lower:
+            return "local_weights needs tokenizer_config.json so vLLM can serve it"
+        if "tokenizer.json" not in lower:
+            return "local_weights needs tokenizer.json so vLLM can serve it"
+    if submission_type == "lora_adapter" and is_local:
+        if "adapter_config.json" not in lower:
+            return "a local lora_adapter needs adapter_config.json"
+        if not any(re.fullmatch(r"adapter_model.*\.safetensors", name) for name in lower):
+            return "a local lora_adapter needs adapter_model*.safetensors"
+    return None
+
+
 def create_submission(handler: BaseHTTPRequestHandler) -> dict:
     fields, uploads = parse_multipart(handler)
     manifest = yaml_manifest(fields)
@@ -578,17 +670,11 @@ def create_submission(handler: BaseHTTPRequestHandler) -> dict:
                 {"name": name, "size": target.stat().st_size, "sha256": sha256_file(target)}
             )
 
-        names = [item["name"].lower() for item in saved_files]
-        if submission_type == "local_weights":
-            if "config.json" not in names:
-                raise ApiError(400, "local_weights needs config.json")
-            if not any(name.endswith(".safetensors") for name in names):
-                raise ApiError(400, "local_weights needs at least one .safetensors file")
-        if submission_type == "lora_adapter" and is_local:
-            if "adapter_config.json" not in names:
-                raise ApiError(400, "a local lora_adapter needs adapter_config.json")
-            if not any(re.fullmatch(r"adapter_model.*\.safetensors", name) for name in names):
-                raise ApiError(400, "a local lora_adapter needs adapter_model*.safetensors")
+        error = upload_requirement_error(
+            submission_type, is_local, [item["name"] for item in saved_files]
+        )
+        if error:
+            raise ApiError(400, error)
 
         manifest_text = yaml.safe_dump(manifest, sort_keys=False, allow_unicode=True)
         manifest_path = team_dir / "submission.yaml"
@@ -617,15 +703,21 @@ def create_submission(handler: BaseHTTPRequestHandler) -> dict:
 
 def delete_submission(team_id: str) -> None:
     team_id = safe_team_id(team_id)
-    with connect() as conn:
-        conn.execute("DELETE FROM submissions WHERE team_id = ?", (team_id,))
-        conn.execute("DELETE FROM results WHERE team_id = ?", (team_id,))
-    result_path = RESULTS_DIR / "runs" / team_id / "result.json"
-    if result_path.exists():
-        result_path.unlink()
-    team_dir = SUBMISSIONS_DIR / team_id
-    if team_dir.is_dir():
-        shutil.rmtree(team_dir)
+    with _jobs_lock:
+        if team_id in _jobs:
+            raise ApiError(
+                409,
+                f"{team_id} has a running {_jobs[team_id]} job; wait for it to finish",
+            )
+        with connect() as conn:
+            conn.execute("DELETE FROM submissions WHERE team_id = ?", (team_id,))
+            conn.execute("DELETE FROM results WHERE team_id = ?", (team_id,))
+        shutil.rmtree(RESULTS_DIR / "runs" / team_id, ignore_errors=True)
+        team_dir = SUBMISSIONS_DIR / team_id
+        if team_dir.is_dir():
+            shutil.rmtree(team_dir)
+    for log_path in (DATA_DIR / "jobs").glob(f"{team_id}-*.log"):
+        log_path.unlink(missing_ok=True)
 
 
 def serve_static(handler: BaseHTTPRequestHandler, path: str) -> None:
@@ -635,6 +727,13 @@ def serve_static(handler: BaseHTTPRequestHandler, path: str) -> None:
         target.relative_to(WEB_DIR.resolve())
     except ValueError:
         handler.send_error(HTTPStatus.FORBIDDEN)
+        return
+    try:
+        target.relative_to(DATA_DIR.resolve())
+    except ValueError:
+        pass
+    else:
+        handler.send_error(HTTPStatus.NOT_FOUND)
         return
     if not target.is_file():
         handler.send_error(HTTPStatus.NOT_FOUND)
@@ -717,12 +816,9 @@ class Handler(BaseHTTPRequestHandler):
                 if read_submission(team_id) is None:
                     raise ApiError(404, f"submission {team_id} not found")
                 if action == "evaluate":
-                    if not (RESULTS_DIR / "baseline.json").is_file():
-                        raise ApiError(
-                            409,
-                            "results/baseline.json is missing; run hackathon-eval baseline "
-                            "on the judging GPU first",
-                        )
+                    baseline_error = evaluation_baseline_error()
+                    if baseline_error:
+                        raise ApiError(409, baseline_error)
                     started = start_job(team_id, "evaluate")
                     self.send_json(
                         202,
@@ -761,7 +857,13 @@ def main() -> int:
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"serving {WEB_DIR} at http://{HOST}:{PORT}")
     print(f"database {DB_PATH}")
+    print(f"challenge config: {CONFIG_PATH}")
     print(f"checking command: {' '.join(cli_command())}")
+    if HOST not in {"127.0.0.1", "localhost", "::1", "::"}:
+        print(
+            f"warning: HOST={HOST} exposes submission, delete and evaluation endpoints "
+            "without authentication"
+        )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

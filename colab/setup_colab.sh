@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Colab setup: uv, a managed Python 3.11 environment, the GPU and LiveBench dependency sets.
+# In-VM Colab setup: uv, a managed Python 3.11 environment, the GPU and LiveBench dependency sets,
+# and the deterministic 70/30 train/holdout split. Called by colab/run_evaluation.py.
 #
 # Colab's kernel interpreter cannot be replaced, so nothing is imported into the kernel: everything
-# installs into .venv and the notebook shells out to .venv/bin/...
+# installs into .venv and the evaluator shells out to .venv/bin/...
 #
-# Idempotent: a marker keyed to pyproject.toml short-circuits a second run, so re-running the cell
-# does not reinstall vLLM or re-fetch the LiveBench package.
+# Idempotent: a marker keyed to pyproject.toml, this script and the setup variant short-circuits a
+# second run, so re-running the cell does not reinstall vLLM or re-fetch the LiveBench package. The
+# split is regenerated only when data/split_manifest.json is missing, unless FORCE_DATA=1.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,6 +26,7 @@ command -v uv >/dev/null 2>&1 || { echo "uv is still not on PATH" >&2; exit 1; }
 
 if [ ! -x "$PY" ]; then
   log "creating a Python 3.11 environment in $VENV"
+  if [ -e "$VENV" ]; then rm -rf "$VENV"; fi
   uv venv --python 3.11 "$VENV"
 elif ! "$PY" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 11) else 1)'; then
   log "existing $VENV is not Python 3.11; recreating it"
@@ -32,18 +35,30 @@ elif ! "$PY" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 1
 fi
 
 MARKER="$VENV/.colab-setup"
-STAMP="$( { cat pyproject.toml; echo "---"; echo "${SETUP_VARIANT:-colab-t4}"; } | sha256sum | cut -d' ' -f1)"
+STAMP="$(
+  {
+    cat pyproject.toml
+    echo "---"
+    cat colab/setup_colab.sh
+    echo "---"
+    echo "${SETUP_VARIANT:-colab-t4}"
+  } | sha256sum | cut -d' ' -f1
+)"
 
 if [ -f "$MARKER" ] && [ "$(cat "$MARKER")" = "$STAMP" ]; then
-  log "dependencies already installed for this pyproject.toml (marker $STAMP); skipping installs"
+  log "dependencies already installed for this pyproject.toml and setup script (marker $STAMP); skipping installs"
 else
-  log "installing the harness with [dev,gpu]"
-  uv pip install --python "$PY" -e ".[dev,gpu]"
-  log "installing the judging extras: datasets and inspect-ai"
-  uv pip install --python "$PY" "datasets>=2.20" "inspect-ai>=0.3.30"
+  log "installing the harness with [dev]"
+  uv pip install --python "$PY" -e ".[dev]"
+  log "installing the pinned judging stack"
+  uv pip install --python "$PY" \
+    "vllm==0.8.5" "torch==2.6.0" "transformers==4.51.3" "pynvml" "setuptools" \
+    "datasets>=2.20" "inspect-ai==0.3.295"
   log "installing inspect_evals/livebench from git"
   uv pip install --python "$PY" \
     "git+https://github.com/UKGovernmentBEIS/inspect_evals.git#subdirectory=packages/livebench"
+  log "re-pinning datasets and transformers after the LiveBench package"
+  uv pip install --python "$PY" "datasets==3.6.0" "transformers==4.51.3"
   echo "$STAMP" > "$MARKER"
 fi
 
@@ -93,6 +108,10 @@ if [ -x "$PY" ] && [ "${SKIP_DATA:-0}" != "1" ] \
    && { [ ! -f data/split_manifest.json ] || [ "${FORCE_DATA:-0}" = "1" ]; }; then
   log "preparing the 70/30 train/holdout split"
   "$PY" -m hackathon_eval.data prepare
+  [ -f data/split_manifest.json ] || {
+    echo "data prepare did not write data/split_manifest.json" >&2
+    exit 1
+  }
 fi
 
 log "environment ready: $REPO_ROOT/$VENV"

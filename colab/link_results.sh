@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Optional: keep results/ on Google Drive, so a disconnect does not lose a full run.
 #
-# Mount Drive in the notebook cell first, then call this with the target folder. Run it BEFORE the
-# baseline: run-all and the leaderboard both read results/ from the repository root.
+# Mount Drive in the session first (colab drivemount), then call this with the target folder.
+# Run it BEFORE the baseline: run-all and the leaderboard both read results/ from the repo root.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

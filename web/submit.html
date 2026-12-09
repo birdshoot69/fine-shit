@@ -104,7 +104,7 @@
       <div id="upload-fields" style="margin-top:16px" hidden>
         <ui-field>
           <ui-field-label>Model files</ui-field-label>
-          <ui-file-input id="weights" name="weights" multiple accept=".safetensors,.json" max-files="64">
+          <ui-file-input id="weights" name="weights" multiple accept=".safetensors,.json,.txt" max-files="64">
             <ui-file-input-dropzone>
               <div style="font-size:1.5rem;line-height:1" aria-hidden="true">↑</div>
               <p><strong>Drop model files here</strong></p>
@@ -121,7 +121,7 @@
               </template>
             </ui-file-input-list>
           </ui-file-input>
-          <ui-field-description id="weights-help">Complete weights need <span class="mono">config.json</span> and <span class="mono">*.safetensors</span>. LoRA needs <span class="mono">adapter_config.json</span> and <span class="mono">adapter_model*.safetensors</span>.</ui-field-description>
+          <ui-field-description id="weights-help">Complete weights need <span class="mono">config.json</span>, <span class="mono">tokenizer_config.json</span>, <span class="mono">tokenizer.json</span> and <span class="mono">*.safetensors</span>. LoRA needs <span class="mono">adapter_config.json</span> and <span class="mono">adapter_model*.safetensors</span>.</ui-field-description>
         </ui-field>
       </div>
 

@@ -28,20 +28,56 @@ also works.
 
 Without activating the venv, every command is also available as `.venv/bin/hackathon-eval`.
 
+Training is separate: `make train-setup` installs the `train` extra (torch, transformers, peft,
+accelerate). The optional web UI needs only the core install.
+
+## Collecting submissions
+
+`make web` serves the submission and leaderboard UI at `http://127.0.0.1:8080`. The backend writes
+`submissions/<team>/submission.yaml`, saves uploaded weights next to it, runs the validator in the
+background, and imports `results/runs/*/result.json` into its SQLite leaderboard. The judging pass
+only reads the resulting `submissions/` tree; manifests collected any other way work the same.
+
+On a T4, start it with `CHALLENGE_CONFIG=configs/challenge.colab-t4.yaml make web`; the default
+bfloat16 profile cannot start vLLM on Turing. Complete local weight uploads must include the
+tokenizer files (`tokenizer_config.json` and `tokenizer.json`), because vLLM serves the uploaded
+directory directly.
+
 ## Running on Colab (T4, 16 GB)
 
-The Colab path is the primary judging path: `colab/hackathon_eval_colab.ipynb` runs the whole harness
-on a free T4. The notebook contains **no harness logic** — every cell displays something or calls a
-script below, so a failure is reproducible from a plain shell.
+The Colab path uses the Colab CLI's one-shot `run` command. From a clean, pushed checkout:
+
+```bash
+bash colab/run_on_colab.sh                 # full holdout evaluation on a T4
+bash colab/run_on_colab.sh --smoke-test    # quick wiring run, not a holdout score
+bash colab/run_on_colab.sh --teams team_alpha team_beta
+```
+
+`run_on_colab.sh` pins `REF` to the current commit, calls
+`colab run --gpu T4 --timeout 43200`, and by default keeps the VM just long enough to download
+`results.tar.gz` into `results-colab/<session>/`. Set `DOWNLOAD=0` to let the VM self-clean without
+artifacts, or `KEEP=1` to leave it running for inspection. The launcher refuses a dirty worktree,
+because the remote clone would not see uncommitted changes.
+
+`colab/run_evaluation.py` is what runs on the VM. It clones the repository at that ref, runs
+`setup_colab.sh`, prepares and verifies the 70/30 split, starts vLLM once through `check_server.py`,
+then runs the full baseline, the batch (`run-all --continue-on-error`), the leaderboard, and
+`env_report.py`. Full mode requires the holdout id files and scores the holdout side; it never falls
+back to the public source. `--smoke-test` is only for wiring.
+
+The Colab launcher needs the Colab CLI: `uv tool install google-colab-cli`, then an authenticated
+`colab` account (`colab sessions` verifies it).
 
 | Script | What it does |
 | --- | --- |
-| `colab/check_runtime.sh` | Fails loudly (with the exact Colab instruction) unless a GPU with compute capability ≥ 7.5 is attached; prints VRAM, driver and compute capability. |
-| `colab/setup_colab.sh` | Installs `uv` if needed, creates the 3.11 venv, installs `-e ".[dev,gpu]"`, `datasets`, `inspect-ai` and the LiveBench git package, asserts CUDA is visible, prints resolved versions. **Idempotent**: a marker keyed to `pyproject.toml` makes a second run a no-op. |
-| `colab/run_eval.sh` | The thin wrapper the notebook calls: `baseline`, `run <team>`, `run-all`, `leaderboard`, with `--smoke-test` passthrough, always against `configs/challenge.colab-t4.yaml`. |
+| `colab/run_on_colab.sh` | Local launcher: pins the current commit, runs `colab run --gpu T4`, downloads the results archive, and stops the VM. |
+| `colab/run_evaluation.py` | The script that runs on the fresh VM: clone, setup, holdout verification, vLLM check, full baseline/batch, leaderboard, environment report, archive. |
+| `colab/check_runtime.sh` | Fails loudly (with the exact Colab instruction) unless a GPU with compute capability ≥ 7.5 is attached; checks the harness interpreter (`.venv/bin/python`, falling back to `python3` before setup) and prints VRAM, driver and compute capability. |
+| `colab/setup_colab.sh` | Installs `uv` if needed, creates the 3.11 venv, installs `-e ".[dev,gpu]"`, `datasets`, `inspect-ai` and the LiveBench git package, asserts CUDA is visible, prints resolved versions, and prepares the 70/30 train/holdout split when `data/split_manifest.json` is missing. **Idempotent**: a marker keyed to `pyproject.toml` and this script makes a second run a no-op. |
+| `colab/run_eval.sh` | The thin in-VM wrapper: `validate`, `validate-all`, `baseline`, `run <team>`, `run-all`, `leaderboard`, with `--smoke-test` passthrough, always against `configs/challenge.colab-t4.yaml`. |
 | `colab/check_server.py` | Starts `vllm serve` once, waits for `/health` and the served model, prints peak VRAM, tears the process group down. This is the "does the model load on this card" check. |
-| `colab/link_results.sh` | Optional: symlinks `results/` into a mounted Google Drive folder so a disconnect does not lose a run. Run it **before** the baseline. |
-| `colab/env_report.py` | The copy-pasteable ENVIRONMENT REPORT: GPU, VRAM, driver, versions, dtype, peak VRAM and wall clock per phase, every team's status, leaderboard path. |
+| `colab/link_results.sh` | Optional for a long-lived manual session: symlinks `results/` into a mounted Google Drive folder. `run_on_colab.sh` already archives and downloads results. |
+| `colab/env_report.py` | The copy-pasteable ENVIRONMENT REPORT: GPU, VRAM, driver, versions, dtype, split manifest, scoring scopes, peak VRAM and wall clock, every team's status, leaderboard path. |
 
 ## The T4 gotcha: no bfloat16
 
@@ -75,11 +111,11 @@ when present, otherwise the 100-item sample. A smoke run is 5 per LiveBench cate
 
 | Step | T4 estimate | What dominates |
 | --- | --- | --- |
-| `setup_colab.sh` | 5–12 min | vLLM + torch download |
+| `setup_colab.sh` | 6–15 min | vLLM + torch download, then the split download |
 | `baseline --smoke-test` | 3–6 min | weight download and load, then ~20 requests |
 | `run <team> --smoke-test` | 1–3 min | weights already cached |
 | `baseline --force` (full) | 25–60 min | 350 LiveBench items + 30 MMLU holdout items (100 without holdout) |
-| `run-all --force` (full, per team) | 25–60 min | the same, per submission |
+| `run-all --force --continue-on-error` (full, per team) | 25–60 min | the same, per submission |
 
 These are estimates from the item counts on a 0.6B fp16 model and have **not** been measured (the build
 machine has no GPU). Every run records `wall_clock_sec` and `peak_vram_mb`, and `colab/env_report.py`
@@ -87,15 +123,18 @@ prints them, so the first real session replaces the table above with numbers.
 
 ## Surviving a disconnect
 
-Colab sessions die. `colab/link_results.sh` points `results/` at Drive; `run-all` skips cached `SUCCESS`
-runs unless `--force`, so re-running after a disconnect resumes instead of starting over.
-`hackathon-eval run-all --continue-on-error` also keeps going past a team that fails validation or loses
-its server.
+`colab/run_on_colab.sh` downloads `results.tar.gz` when the run finishes, so the artifacts are kept
+even though the one-shot VM is released. For a long-lived manual session, `colab/link_results.sh`
+points `results/` at Drive instead. A new Colab VM has a new boot id, so cached team results from the
+old session cannot be ranked against a new baseline: after a disconnect, re-run `baseline --force` and
+then `run-all --force --continue-on-error` to re-score every team in the new session. Use the cache
+(`run-all --continue-on-error` without `--force`) only when the baseline comes from the same session.
+`--continue-on-error` keeps going past a team that fails validation or loses its server.
 
 ## Organizer judging-day runbook (SPEC.md §6.4)
 
 ```bash
-# 1. Prepare the private holdout on the judging machine and prove it is disjoint
+# 1. Prepare the deterministic 70/30 train/holdout split and prove it is disjoint
 make data
 make data-verify
 
@@ -115,8 +154,9 @@ hackathon-eval run-all --continue-on-error
 hackathon-eval leaderboard --output-dir results/
 ```
 
-On Colab, each of those is `bash colab/run_eval.sh <command>` with the same flags; the wrapper always
-passes `--config configs/challenge.colab-t4.yaml`.
+On Colab, each of those is `bash colab/run_eval.sh <command>` with the same flags; the batch preflight
+is `bash colab/run_eval.sh validate-all`, and the wrapper always passes
+`--config configs/challenge.colab-t4.yaml`.
 
 ## What lands in `results/`
 
@@ -136,8 +176,12 @@ current `challenge.yaml`, so freezing the config and regenerating is the authori
 
 ```text
 SPEC.md                      the engineering contract, verbatim
-pyproject.toml               Python 3.11 pinned; gpu / livebench / data extras
+pyproject.toml               Python 3.11 pinned; gpu / livebench / data / train extras
 configs/challenge.yaml       the rules, weights and limits (SPEC.md §3.1, verbatim)
+configs/splits.yaml          seed and train ratio for `make data`
+data/                        generated train/holdout split (only data/README.md is tracked)
+training/                    training starter: train.py, train.ipynb, README
+tools/load_split.py          standard-library JSONL loader
 configs/challenge.colab-t4.yaml  the T4 profile: dtype float16, gpu_memory_utilization 0.90
 submissions/_template/       copyable participant manifest
 submissions/team_example/    an example whose weights are deliberately absent
@@ -153,7 +197,8 @@ src/hackathon_eval/
   leaderboard.py             LEADERBOARD.md, leaderboard.csv, summary.json
   mockserver.py              local OpenAI-compatible mock model server
   demo.py                    the GPU-free end-to-end path (`make demo`)
-colab/                       the Colab runtime layer (scripts + notebook)
+web/                         submission and leaderboard UI plus backend (`make web`)
+colab/                       Colab launcher, remote evaluator, and in-VM scripts
 tests/                       hermetic; no GPU, no network, no model download
 ```
 
@@ -161,7 +206,7 @@ tests/                       hermetic; no GPU, no network, no model download
 
 ```bash
 make test     # pytest
-make lint     # ruff check src tests
+make lint     # ruff check src tests training tools colab
 ```
 
 `tests/` covers each spec gate: `test_validator.py` (every rejection in §4.1), `test_format_parser.py`
@@ -170,7 +215,9 @@ and `test_scoring.py` (the §4.4 parser, the §5 math, the cap, the flag, the ex
 that ignores SIGTERM), and `test_end_to_end_mock.py` (the whole pipeline against the mock server).
 `test_leaderboard.py`, `test_livebench_runner.py`, `test_cli.py` and `test_colab_scripts.py` cover the
 artifacts, the inspect command and log parser, the CLI surface, and the Colab scripts (including
-`setup_colab.sh`'s idempotency).
+`setup_colab.sh`'s idempotency). `test_data.py`, `test_holdout_verifiers.py`,
+`test_training_boilerplate.py` and `test_web_server.py` cover the split tooling, the holdout
+verifiers, the training starter, and the web backend.
 
 `.github/workflows/ci.yml` runs `make setup`, `make lint` and `make test` on Python 3.11 with no GPU and
 no Hugging Face download.

@@ -1,4 +1,4 @@
-"""Cell 9: one copy-pasteable ENVIRONMENT REPORT, so a failure can be diagnosed without Colab.
+"""In-VM report: one copy-pasteable ENVIRONMENT REPORT, so a failure can be diagnosed without Colab.
 
 It reads what is on disk and asks the machine what it is; it never guesses. Missing artifacts are
 reported as "missing" rather than filled in.
@@ -10,7 +10,7 @@ import argparse
 import json
 import platform
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -48,6 +48,31 @@ def _timings(payload: dict[str, Any] | None) -> dict[str, Any]:
     return timings if isinstance(timings, dict) else {}
 
 
+def _scope_label(metrics: dict[str, Any]) -> str:
+    scopes = metrics.get("livebench_scopes")
+    livebench = "-"
+    if isinstance(scopes, dict) and scopes:
+        livebench = ",".join(sorted({str(value) for value in scopes.values()}))
+    retention = metrics.get("retention_scope") or "-"
+    return f"livebench={livebench} retention={retention}"
+
+
+def _split_line(path: Path) -> str:
+    payload = _read_json(path)
+    if payload is None:
+        return "missing (run: bash colab/setup_colab.sh or make data)"
+    counts = payload.get("counts") or {}
+    by_source = counts.get("by_source") or {}
+    holdout = by_source.get("holdout") or {}
+    return (
+        f"v{payload.get('version', '?')} | seed {payload.get('seed', '?')} "
+        f"| train {counts.get('train', '?')} | holdout {counts.get('holdout', '?')} "
+        f"| holdout IF {holdout.get('livebench_instruction_following', '?')} "
+        f"DA {holdout.get('livebench_data_analysis', '?')} "
+        f"MMLU {holdout.get('mmlu', '?')}"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Print a copy-pasteable environment report.")
     parser.add_argument("--config", default="configs/challenge.colab-t4.yaml")
@@ -76,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     baseline_timings = _timings(baseline)
 
     print("=== HACKATHON-EVAL ENVIRONMENT REPORT ===")
-    print(f"generated_utc      {datetime.now(timezone.utc).isoformat(timespec='seconds')}")
+    print(f"generated_utc      {datetime.now(UTC).isoformat(timespec='seconds')}")
     print(f"repo               {repo}")
     print(f"harness            hackathon-eval {_version('hackathon-eval')}")
     print(f"python             {sys.version.split()[0]} ({platform.platform()})")
@@ -94,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{info.driver_version} | compute {info.compute_capability}"
         )
     print(f"boot_id            {boot_id()}")
+    print(f"data split         {_split_line(Path('data/split_manifest.json'))}")
     print(
         f"config             {config_name} | dtype {dtype} | max_model_len {max_model_len} | "
         f"gpu_memory_utilization {gpu_mem_util} | max_connections {max_connections}"
@@ -102,8 +128,9 @@ def main(argv: list[str] | None = None) -> int:
         print("baseline           missing (run: bash colab/run_eval.sh baseline --smoke-test)")
     else:
         print(
-            "baseline           smoke={smoke} | livebench={livebench:.4f} | retention={retention:.3f} "
-            "| median_tps={tps:.1f} | peak_vram_mb={vram} | dtype={dtype}".format(
+            "baseline           smoke={smoke} | livebench={livebench:.4f} "
+            "| retention={retention:.3f} | median_tps={tps:.1f} "
+            "| peak_vram_mb={vram} | dtype={dtype}".format(
                 smoke=bool(baseline.get("smoke_test")),
                 livebench=float(baseline_metrics.get("livebench_avg") or 0.0),
                 retention=float(baseline_metrics.get("retention_accuracy") or 0.0),
@@ -112,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
                 dtype=baseline.get("dtype"),
             )
         )
+        print(f"baseline scopes    {_scope_label(baseline_metrics)}")
         if baseline_timings:
             print(
                 "baseline timings   "
@@ -128,18 +156,24 @@ def main(argv: list[str] | None = None) -> int:
         status = payload.get("status", "unknown")
         if status == "SUCCESS":
             scoring = payload.get("scoring") or {}
+            team = str(payload.get("team_id", result_path.parent.name))
+            holdout = metrics.get("holdout_accuracy")
+            holdout_text = "" if holdout is None else f" | holdout={float(holdout):.4f}"
             print(
-                "team {team:<16} SUCCESS composite={composite} livebench={livebench} retention={retention} "
-                "format={fmt} peak_vram_mb={vram} total={total}".format(
-                    team=str(payload.get("team_id", result_path.parent.name)),
+                "team {team:<16} SUCCESS composite={composite} livebench={livebench} "
+                "retention={retention} format={fmt} peak_vram_mb={vram} total={total}"
+                "{holdout}".format(
+                    team=team,
                     composite=scoring.get("composite_score"),
                     livebench=metrics.get("livebench_avg"),
                     retention=metrics.get("retention_accuracy"),
                     fmt=metrics.get("format_compliance_rate"),
                     vram=metrics.get("peak_vram_mb"),
                     total=f"{timings.get('total', 0):.1f}s" if timings else "n/a",
+                    holdout=holdout_text,
                 )
             )
+            print(f"team {team:<16} scopes    {_scope_label(metrics)}")
         else:
             error = payload.get("error") or {}
             print(
