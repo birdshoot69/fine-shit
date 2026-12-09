@@ -40,8 +40,7 @@
     <div>
       <p class="eyebrow">Leaderboard</p>
       <h1 style="font-size:clamp(2rem,4vw,3.1rem)">Leaderboard</h1>
-      <p class="lead" id="data-note">Scores are imported from <span class="mono">results/runs/*/result.json</span>.</p>
-      <p class="small muted">Each validated submission runs the full Colab pipeline automatically.</p>
+      <p class="lead" id="data-note">Scores are measured against the Colab baseline.</p>
     </div>
     <div class="actions" style="margin-top:0">
       <a class="btn primary" href="submit.html">Submit a model</a>
@@ -80,24 +79,21 @@
 
   <div class="table-wrap" style="border:0;border-top:1px solid var(--line);margin-top:16px" tabindex="0" role="region" aria-label="Ranked submissions">
     <table>
-      <caption class="visually-hidden">Ranked submissions with composite score, LiveBench average, format compliance, MMLU retention, median tokens per second, peak VRAM, per-team metric details, and actions.</caption>
+      <caption class="visually-hidden">Ranked submissions with the composite score and the scores that contribute to it.</caption>
       <thead>
         <tr>
           <th scope="col" class="num">Rank</th>
           <th scope="col">Team</th>
+          <th scope="col" class="col-submitted">Submitted</th>
           <th scope="col" class="num">Composite</th>
           <th scope="col" class="num col-livebench">LiveBench</th>
-          <th scope="col" class="num col-delta">Delta</th>
           <th scope="col" class="num col-format">Format</th>
           <th scope="col" class="num col-retention">Retention</th>
-          <th scope="col" class="num col-tps">Median TPS</th>
-          <th scope="col" class="num col-vram">Peak VRAM</th>
-          <th scope="col">Status</th>
-          <th scope="col">Actions</th>
+          <th scope="col" class="num col-efficiency">Efficiency</th>
         </tr>
       </thead>
       <tbody id="leaderboard-body">
-        <tr><td colspan="11" class="empty">Loading results…</td></tr>
+        <tr><td colspan="8" class="empty">Loading results…</td></tr>
       </tbody>
     </table>
   </div>
@@ -121,32 +117,42 @@
           <th scope="col" class="col-source">Model source</th>
           <th scope="col">Updated</th>
           <th scope="col" class="col-detail">Detail</th>
-          <th scope="col">Actions</th>
         </tr>
       </thead>
       <tbody id="queue-body">
-        <tr><td colspan="7" class="empty">Loading queue…</td></tr>
+        <tr><td colspan="6" class="empty">Loading queue…</td></tr>
       </tbody>
     </table>
   </div>
 </section>
 
 <div class="run-log-overlay" id="run-log-overlay" hidden>
-  <div class="run-log-dialog" role="dialog" aria-modal="true" aria-labelledby="run-log-title">
+  <div class="run-log-dialog" role="dialog" aria-modal="true" aria-labelledby="detail-title">
     <div class="run-log-head">
       <div>
-        <p class="eyebrow">Colab run</p>
-        <h2 id="run-log-title">Run log</h2>
-        <p class="small muted" id="run-log-subtitle"></p>
+        <p class="eyebrow">Run details</p>
+        <h2 id="detail-title">Run details</h2>
+        <p class="small muted" id="detail-subtitle"></p>
       </div>
-      <button type="button" class="text-button" id="run-log-close">Close</button>
+      <button type="button" class="text-button" id="detail-close">Close</button>
     </div>
-    <div class="run-log-meta">
-      <span class="badge pending" id="run-log-status">…</span>
-      <span id="run-log-stage" aria-live="polite">Loading…</span>
-      <span class="small muted" id="run-log-updated"></span>
+    <div class="detail-tabs" role="tablist" aria-label="Run details">
+      <button type="button" class="detail-tab" role="tab" id="detail-tab-info" data-tab="info" aria-selected="true" aria-controls="detail-panel-info">Info</button>
+      <button type="button" class="detail-tab" role="tab" id="detail-tab-prompts" data-tab="prompts" aria-selected="false" aria-controls="detail-panel-prompts" tabindex="-1">Prompts</button>
+      <button type="button" class="detail-tab" role="tab" id="detail-tab-logs" data-tab="logs" aria-selected="false" aria-controls="detail-panel-logs" tabindex="-1">Logs</button>
     </div>
-    <pre class="run-log-pre" id="run-log-lines" aria-live="polite"></pre>
+    <div class="detail-panels">
+      <section class="detail-panel" id="detail-panel-info" role="tabpanel" aria-labelledby="detail-tab-info"></section>
+      <section class="detail-panel" id="detail-panel-prompts" role="tabpanel" aria-labelledby="detail-tab-prompts" hidden></section>
+      <section class="detail-panel" id="detail-panel-logs" role="tabpanel" aria-labelledby="detail-tab-logs" hidden>
+        <div class="run-log-meta">
+          <span class="badge pending" id="run-log-status">…</span>
+          <span id="run-log-stage" aria-live="polite">Loading…</span>
+          <span class="small muted" id="run-log-updated"></span>
+        </div>
+        <pre class="run-log-pre" id="run-log-lines" aria-live="polite"></pre>
+      </section>
+    </div>
   </div>
 </div>
 

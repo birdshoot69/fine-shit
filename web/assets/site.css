@@ -427,8 +427,7 @@ ui-toast-close button { border: 1px solid var(--line-strong); background: var(--
 }
 .skip-link:focus { top: 12px; }
 
-/* Queue row actions */
-.row-actions { display: flex; gap: 10px; }
+/* Text buttons */
 .text-button {
   padding: 0;
   border: 0;
@@ -443,46 +442,11 @@ ui-toast-close button { border: 1px solid var(--line-strong); background: var(--
 .text-button:hover { text-decoration-thickness: 2px; }
 
 @media (max-width: 700px) {
-  .col-delta, .col-format, .col-retention, .col-tps, .col-vram { display: none; }
+  .col-livebench, .col-format, .col-retention, .col-efficiency { display: none; }
 }
 td.col-detail { white-space: normal; overflow-wrap: anywhere; max-width: 340px; }
 td.col-source { white-space: normal; overflow-wrap: anywhere; max-width: 240px; }
 
-.metric-toggle {
-  margin-top: 8px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border: 1px solid var(--line-strong);
-  background: var(--white);
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  cursor: pointer;
-}
-.metric-toggle:hover, .metric-toggle[aria-expanded="true"] { color: var(--ink); border-color: var(--black); }
-.metric-toggle .chev { font-size: 9px; transition: transform 0.15s ease; }
-.metric-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
-.metrics-row > td { padding: 0 12px 12px; white-space: normal; background: var(--surface-2); }
-.metric-panel {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: 14px 20px;
-  border: 1px solid var(--line);
-  background: var(--white);
-  padding: 12px 14px;
-}
-.metric-group-title {
-  margin-bottom: 6px;
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
 .metric-grid {
   display: grid;
   grid-template-columns: minmax(110px, auto) minmax(0, 1fr);
@@ -494,13 +458,10 @@ td.col-source { white-space: normal; overflow-wrap: anywhere; max-width: 240px; 
 .metric-grid span.metric-value { overflow-wrap: anywhere; }
 .metric-grid span.mono { font-family: var(--mono); font-size: 0.74rem; }
 
-/* Submission page run log (main's submit page) */
-.submit-log-pre { min-height: 120px; max-height: 240px; font-size: 11px; }
-
 .table-wrap:focus-visible { outline: 2px solid var(--black); outline-offset: 2px; }
 
 @media (max-width: 560px) {
-  .col-livebench, .col-type, .col-source { display: none; }
+  .col-type, .col-source { display: none; }
   td.team { min-width: 100px; }
   th, td { padding: 8px 5px; }
 }
@@ -511,8 +472,9 @@ td.col-source { white-space: normal; overflow-wrap: anywhere; max-width: 240px; 
 
 
 /* Run logs */
-.queue-row { cursor: pointer; }
-.queue-row:hover { background: #f3f3f3; }
+.link-row { cursor: pointer; }
+.link-row:hover { background: #f3f3f3; }
+.link-row:focus-visible { outline: 2px solid var(--black); outline-offset: -2px; }
 body.modal-open { overflow: hidden; }
 .run-log-overlay {
   position: fixed;
@@ -571,3 +533,40 @@ body.modal-open { overflow: hidden; }
   .run-log-overlay { padding: 8px; }
   .run-log-dialog { max-height: 94vh; }
 }
+
+/* Run details popup */
+.detail-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 8px 18px 0;
+  border-bottom: 1px solid var(--line);
+}
+.detail-tab {
+  padding: 7px 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.detail-tab:hover { color: var(--ink); }
+.detail-tab[aria-selected="true"] { background: var(--black); color: var(--white); }
+.detail-tab:focus-visible { outline: 2px solid var(--black); outline-offset: -1px; }
+.detail-panels { flex: 1; min-height: 240px; overflow: auto; }
+.detail-panel { padding: 14px 18px 18px; }
+.detail-section-title { margin: 16px 0 6px; }
+.detail-section-title:first-child { margin-top: 0; }
+.detail-prompt {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#detail-panel-logs { display: flex; flex-direction: column; height: 100%; padding: 0; }
+#detail-panel-logs .run-log-pre { min-height: 0; }

@@ -13,17 +13,7 @@ export const api = {
   get(path) {
     return fetch(path, { headers: { Accept: "application/json" } }).then(readResponse);
   },
-  post(path, body = null) {
-    return fetch(path, {
-      method: "POST",
-      headers: body ? { "Content-Type": "application/json", Accept: "application/json" } : { Accept: "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
-    }).then(readResponse);
-  },
   postForm(path, formData) {
     return fetch(path, { method: "POST", body: formData, headers: { Accept: "application/json" } }).then(readResponse);
-  },
-  delete(path) {
-    return fetch(path, { method: "DELETE", headers: { Accept: "application/json" } }).then(readResponse);
   },
 };
