@@ -33,6 +33,11 @@ benchmarks:
     categories:
       - "instruction_following"
       - "data_analysis"
+    # Hub revisions of the two source datasets, pinned so the split cannot drift with an
+    # upstream rotation. These are the shas the 2024-11-25 active pool was frozen at.
+    revisions:
+      instruction_following: "0868379c4b5cf62aeacaf8be4f08fced815c81bb"
+      data_analysis: "31b9661ff678df9958e2f7fa228427f4c858c1a1"
     max_connections: 16
     holdout_ids_path: "data/holdout/livebench_ids.json"
   sanity_mmlu:
@@ -61,3 +66,10 @@ scoring:
   private_holdout_weight: 0.20
   efficiency_cap_ratio: 1.25             # Caps speed credit at 1.25x base model median TPS
   retention_catastrophic_floor: 0.50     # Flag warning if retention drops below 50% of base model
+
+# The published frozen split on the Hugging Face Hub. The judge downloads this artifact instead
+# of regenerating the split, so every run scores exactly the same questions (docs/dataset-audit.md).
+data_artifact:
+  train_repo: "birdshoot69/hackathon-sub1b-train"       # public
+  holdout_repo: "birdshoot69/hackathon-sub1b-holdout"   # private; needs HF_TOKEN to read
+  tag: "split-v1"

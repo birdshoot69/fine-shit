@@ -8,6 +8,11 @@ that submission to a temporary git ref, runs the full T4 baseline + submission p
 `colab/run_on_colab.sh`, and imports the downloaded result directly into the leaderboard. The local
 server never starts vLLM or scores a model.
 
+The Colab run downloads the frozen split from the Hub (`data_artifact` in the challenge config),
+so the server process must have `HF_TOKEN` exported (read access to the private holdout
+repository); `run_on_colab.sh` forwards it to the VM as `--env`. Without the token the judged run
+fails before scoring, with instructions.
+
 ```bash
 # from the repository root, after `make setup`
 make web

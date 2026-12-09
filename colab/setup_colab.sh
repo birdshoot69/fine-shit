@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Evaluator setup (runs in the Colab VM via colab/run_evaluation.py, or on any Linux GPU machine):
-# uv, a managed Python 3.11 environment, the pinned evaluator stack from the pyproject extras with
-# LiveBench installed after and the datasets/transformers pins restored, and the deterministic
-# 70/30 train/holdout split.
+# uv, a managed Python 3.11 environment, and the pinned evaluator stack from the pyproject extras
+# with LiveBench installed after and the datasets/transformers pins restored. The frozen split is
+# not handled here: colab/run_evaluation.py fetches it from the Hub (data_artifact in the config).
 #
 # Colab's kernel interpreter cannot be replaced, so nothing is imported into the kernel: everything
 # installs into .venv and the evaluator shells out to .venv/bin/...
 #
 # Idempotent: a marker keyed to pyproject.toml, this script and the setup variant short-circuits a
-# second run, so re-running the cell does not reinstall vLLM or re-fetch the LiveBench package. The
-# split is regenerated only when data/split_manifest.json is missing, unless FORCE_DATA=1.
+# second run, so re-running the cell does not reinstall vLLM. Because the marker hashes this
+# script, bumping the inspect_evals pin below automatically reinstalls on reused VMs.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -58,9 +58,11 @@ else
   uv pip install --python "$PY" -e ".[dev,gpu,data]"
   log "pinning inspect-ai for the LiveBench package"
   uv pip install --python "$PY" "inspect-ai==0.3.295"
-  log "installing inspect_evals/livebench from git"
+  log "installing inspect_evals/livebench from a pinned commit"
+  # Pinned: the LiveBench task carries its own dataset revisions; a moving ref could re-point the
+  # grader at a different question pool than the frozen split was built from.
   uv pip install --python "$PY" \
-    "git+https://github.com/UKGovernmentBEIS/inspect_evals.git#subdirectory=packages/livebench"
+    "git+https://github.com/UKGovernmentBEIS/inspect_evals.git@463b5bd38e1b2c537a9ba771770912e248cc5882#subdirectory=packages/livebench"
   log "re-pinning datasets and transformers after the LiveBench package"
   uv pip install --python "$PY" "datasets==3.6.0" "transformers==4.51.3"
   echo "$STAMP" > "$MARKER"
@@ -107,15 +109,5 @@ for name in (
     except metadata.PackageNotFoundError:
         print(f"  {name:<16} (not installed)")
 PY
-
-if [ -x "$PY" ] && [ "${SKIP_DATA:-0}" != "1" ] \
-   && { [ ! -f data/split_manifest.json ] || [ "${FORCE_DATA:-0}" = "1" ]; }; then
-  log "preparing the 70/30 train/holdout split"
-  "$PY" -m hackathon_eval.data prepare
-  [ -f data/split_manifest.json ] || {
-    echo "data prepare did not write data/split_manifest.json" >&2
-    exit 1
-  }
-fi
 
 log "environment ready: $REPO_ROOT/$VENV"

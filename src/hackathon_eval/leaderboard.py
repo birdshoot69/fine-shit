@@ -332,6 +332,15 @@ def render_summary(
             "base_model": config.challenge.base_model,
             "allowed_base_models": list(config.challenge.allowed_base_model_refs),
             "max_parameters": config.challenge.max_parameters,
+            "data_artifact": (
+                {
+                    "train_repo": config.data_artifact.train_repo,
+                    "holdout_repo": config.data_artifact.holdout_repo,
+                    "tag": config.data_artifact.tag,
+                }
+                if config.data_artifact is not None
+                else None
+            ),
         },
         "config_fingerprint": config.fingerprint(),
         "scoring": {

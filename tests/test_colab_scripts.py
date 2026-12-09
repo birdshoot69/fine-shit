@@ -137,6 +137,52 @@ def test_run_eval_validate_all_skips_template_directories(tmp_path):
     assert "_template" not in logged
 
 
+def test_setup_colab_never_prepares_the_split():
+    """The split comes from the published artifact (ensure_data), not from the VM setup."""
+    text = (COLAB / "setup_colab.sh").read_text(encoding="utf-8")
+    assert "hackathon_eval.data prepare" not in text
+    assert "data/split_manifest.json" not in text
+
+
+def test_setup_colab_pins_the_grading_stack():
+    """inspect_evals is installed from a commit sha, not a moving ref."""
+    text = (COLAB / "setup_colab.sh").read_text(encoding="utf-8")
+    assert "inspect_evals.git@463b5bd38e1b2c537a9ba771770912e248cc5882" in text
+    assert "#subdirectory=packages/livebench" in text
+
+
+def test_launcher_forwards_and_redacts_judge_env(monkeypatch, tmp_path):
+    """HF_TOKEN/DATA_TAG ride --env to the VM; the printed command shows neither value."""
+    monkeypatch.setenv("HF_TOKEN", "hf_secret_test_token")
+    monkeypatch.setenv("DATA_TAG", "split-v1")
+    completed = subprocess.run(
+        ["bash", str(COLAB / "run_on_colab.sh"), "--smoke-test"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=dict(os.environ, DRY_RUN="1"),
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "HF_TOKEN=<redacted>" in completed.stdout
+    assert "hf_secret_test_token" not in completed.stdout
+    assert "--env DATA_TAG=split-v1" in completed.stdout
+
+
+def test_launcher_without_envs_adds_no_env_flags():
+    completed = subprocess.run(
+        ["bash", str(COLAB / "run_on_colab.sh"), "--smoke-test"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={k: v for k, v in os.environ.items() if k not in ("HF_TOKEN", "DATA_TAG")}
+        | {"DRY_RUN": "1"},
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "--env" not in completed.stdout
+
+
 def test_setup_colab_is_idempotent(tmp_path):
     stub_dir = tmp_path / "bin"
     stub_dir.mkdir()

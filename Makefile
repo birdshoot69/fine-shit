@@ -2,9 +2,10 @@ VENV ?= .venv
 PY := $(VENV)/bin/python
 TRAIN_REPO ?=
 HOLDOUT_REPO ?=
+TAG ?= split-v1
 CHALLENGE_CONFIG ?= configs/challenge.colab-t4.yaml
 
-.PHONY: help setup test lint demo data data-verify data-push train-setup web clean
+.PHONY: help setup test lint demo data data-verify data-publish train-setup web clean
 
 help:
 	@echo 'targets:'
@@ -14,7 +15,7 @@ help:
 	@echo '  demo   run the mocked end-to-end pipeline and print where LEADERBOARD.md landed'
 	@echo '  data   download and write the 70/30 train/holdout split'
 	@echo '  data-verify  recompute hashes and prove the partitions are disjoint'
-	@echo '  data-push    upload Parquet splits to TRAIN_REPO and HOLDOUT_REPO'
+	@echo '  data-publish verify the local split and upload it to the Hub under TAG'
 	@echo '  train-setup  install the training extras (torch, transformers, peft, accelerate)'
 	@echo '  eval-setup  evaluator stack for a GPU machine (runs colab/setup_colab.sh)'
 	@echo '  web    run the web UI; evaluation dispatches to Colab (needs colab CLI auth)'
@@ -44,8 +45,11 @@ data-verify:
 web:
 	CHALLENGE_CONFIG=$(CHALLENGE_CONFIG) $(PY) web/server.py
 
-data-push:
-	$(PY) -m hackathon_eval.data push --train-repo "$(TRAIN_REPO)" --holdout-repo "$(HOLDOUT_REPO)"
+data-publish:
+	$(PY) -m hackathon_eval.data publish \
+	  --train-repo "$(TRAIN_REPO)" \
+	  --holdout-repo "$(HOLDOUT_REPO)" \
+	  --tag "$(TAG)"
 
 train-setup:
 	uv pip install --python $(PY) -e ".[train]"

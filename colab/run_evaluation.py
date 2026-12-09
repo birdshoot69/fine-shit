@@ -2,12 +2,15 @@
 """Run the held-out evaluation on a fresh Colab VM.
 
 This file is the payload for ``colab run`` (see ``colab/run_on_colab.sh``). It clones the
-repository at a fixed ref, builds the Python 3.11 environment, prepares and verifies the
-70/30 split, starts vLLM once as a load check, then runs the full baseline, the batch, the
-leaderboard and the environment report.
+repository at a fixed ref, builds the Python 3.11 environment, downloads the frozen split
+published on the Hugging Face Hub (``data_artifact`` in the challenge config) and verifies it,
+starts vLLM once as a load check, then runs the full baseline, the batch, the leaderboard and
+the environment report.
 
-Full mode scores the holdout side of the split. ``--smoke-test`` is only a quick wiring
-check and must not be used for a judged score.
+Full mode scores the holdout side of the published split. ``--smoke-test`` is only a quick
+wiring check and must not be used for a judged score. A judged run requires ``HF_TOKEN`` with
+read access to the private holdout repository; smoke mode falls back to a local regeneration
+and says so loudly.
 """
 
 from __future__ import annotations
@@ -133,10 +136,75 @@ def holdout_paths(python: Path, workdir: Path, config: str) -> list[Path]:
     return [Path(item) for item in json.loads(completed.stdout)]
 
 
-def ensure_data(args: argparse.Namespace, python: Path, workdir: Path) -> None:
+def data_artifact(python: Path, workdir: Path, config: str) -> dict[str, str] | None:
+    code = (
+        "import json, sys\n"
+        "from hackathon_eval.config import load_challenge\n"
+        "c = load_challenge(sys.argv[1])\n"
+        "a = c.data_artifact\n"
+        "print(json.dumps(dict(a) if a is not None else None))\n"
+    )
+    completed = run([python, "-c", code, config], workdir, capture=True)
+    assert isinstance(completed, subprocess.CompletedProcess)
+    if completed.returncode != 0:
+        fail(
+            "could not read data_artifact from the config:\n"
+            + (completed.stderr or "").strip()
+        )
+    return json.loads(completed.stdout)
+
+
+def _print_holdout_counts(workdir: Path) -> None:
     manifest = workdir / "data/split_manifest.json"
     if not manifest.is_file():
-        log("preparing the 70/30 train/holdout split")
+        return
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    holdout = payload.get("counts", {}).get("by_source", {}).get("holdout", {})
+    if holdout:
+        summary = ", ".join(f"{name}={count}" for name, count in sorted(holdout.items()))
+        print(f"holdout: {summary}")
+
+
+def ensure_data(args: argparse.Namespace, python: Path, workdir: Path) -> None:
+    """Get the split the run scores. Artifact first; a local regeneration is the fallback."""
+    artifact = data_artifact(python, workdir, args.config)
+    token = os.environ.get("HF_TOKEN")
+
+    if artifact is not None:
+        tag = os.environ.get("DATA_TAG") or artifact.get("tag") or "split-v1"
+        if token:
+            log(
+                f"downloading the frozen split at tag {tag}: "
+                f"{artifact['train_repo']} / {artifact['holdout_repo']}"
+            )
+            command = [
+                python, "-m", "hackathon_eval.data", "download",
+                "--config", args.config, "--output", "data",
+            ]
+            if tag != artifact.get("tag"):
+                command += ["--tag", tag]
+            run(command, workdir)
+        elif args.smoke_test:
+            print(
+                "WARNING: HF_TOKEN is not set, so the published split cannot be downloaded. "
+                "Smoke mode regenerates the split locally; smoke scores are not comparable "
+                "and this run is not a holdout score."
+            )
+        else:
+            fail(
+                "judged runs score the published split named by data_artifact in the config, "
+                "but HF_TOKEN is not set. Export HF_TOKEN (read access to "
+                f"{artifact['holdout_repo']}) and re-run; see colab/README or "
+                "docs/dataset-audit.md."
+            )
+        if args.smoke_test:
+            print("smoke mode: item limits only; this is not a holdout score")
+        _print_holdout_counts(workdir)
+        return
+
+    log("no data_artifact in the config; preparing the split locally (unpinned fallback)")
+    manifest = workdir / "data/split_manifest.json"
+    if not manifest.is_file():
         run(
             [python, "-m", "hackathon_eval.data", "prepare", "--challenge", args.config],
             workdir,
@@ -152,27 +220,16 @@ def ensure_data(args: argparse.Namespace, python: Path, workdir: Path) -> None:
     paths = holdout_paths(python, workdir, args.config)
     missing = [str(path) for path in paths if not (workdir / path).is_file()]
     if missing:
-        log("holdout id files are missing; regenerating the split")
-        run(
-            [python, "-m", "hackathon_eval.data", "prepare", "--challenge", args.config],
-            workdir,
-        )
-        missing = [str(path) for path in paths if not (workdir / path).is_file()]
-    if missing:
         fail(
             "full evaluation needs the holdout id files: "
             + ", ".join(missing)
-            + ". Run: python -m hackathon_eval.data prepare --challenge "
-            + args.config
+            + ". The config's data_artifact delivers them on a judged run; without it the "
+            "split must be prepared locally first."
         )
 
     if not manifest.is_file():
         fail("data prepare did not write data/split_manifest.json")
-    payload = json.loads(manifest.read_text(encoding="utf-8"))
-    holdout = payload.get("counts", {}).get("by_source", {}).get("holdout", {})
-    if holdout:
-        summary = ", ".join(f"{name}={count}" for name, count in sorted(holdout.items()))
-        print(f"holdout: {summary}")
+    _print_holdout_counts(workdir)
 
 
 def shell_eval(workdir: Path, env: dict[str, str], *arguments: str) -> int:

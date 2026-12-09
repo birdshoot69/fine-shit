@@ -24,7 +24,7 @@ fine-shit/
 │   ├── challenge.yaml               # Single source of truth for rules, base model, weights, limits
 │   ├── challenge.colab-t4.yaml      # T4 profile: dtype float16, gpu_memory_utilization 0.90
 │   └── splits.yaml                  # Seed and train ratio for the 70/30 train/holdout split
-├── data/                            # Generated split; only data/README.md is tracked
+├── data/                            # Downloaded or regenerated split; only data/README.md is tracked
 │   └── holdout/                     # Private holdout ids and private_holdout.jsonl (gitignored)
 ├── submissions/
 │   ├── _template/
@@ -36,7 +36,7 @@ fine-shit/
 │       ├── __init__.py
 │       ├── cli.py                   # Typer CLI entrypoint (the five commands of §6.1)
 │       ├── config.py                # Pydantic models for challenge.yaml & submission.yaml
-│       ├── data.py                  # Deterministic 70/30 train/holdout split (`make data`)
+│       ├── data.py                  # Frozen train/holdout split: download/publish/verify the Hub artifact
 │       ├── validator.py             # Anti-cheat: param count < 1B, base model match, SHA-256 fingerprint
 │       ├── vllm_manager.py          # Subprocess lifecycle, health check, VRAM monitor, teardown
 │       ├── runners/
@@ -331,8 +331,10 @@ hackathon-eval run team_yourname --smoke-test
 ### 6.4 Organizer Judging Day Runbook
 
 ```bash
-# 1. Prepare the deterministic 70/30 train/holdout split and prove it is disjoint
-make data
+# 1. Download the frozen published split and prove it is intact (needs HF_TOKEN with read
+#    access to the private holdout repository; falls back to `make data` only off the record)
+export HF_TOKEN=...
+python -m hackathon_eval.data download --config configs/challenge.yaml
 make data-verify
 
 # 2. Freeze configs/challenge.yaml and verify GPU is idle
