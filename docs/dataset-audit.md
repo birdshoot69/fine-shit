@@ -5,26 +5,36 @@ Scope: how the train/holdout dataset is produced (`src/hackathon_eval/data.py`),
 participants (`training/train.py`, `tools/load_split.py`). All experiments below were re-run in
 this worktree with `make data` on 2026-12-09.
 
-## Outcome (2026-12-09, same day)
+## Outcome (2026-12-09/10)
 
 Every recommendation in the fix plan below is implemented on this branch, and the artifact is live:
 
 - **Published**: `ButterHost/hackathon-sub1b-train` (public) and
   `ButterHost/hackathon-sub1b-holdout` (private, verified inaccessible without a token), both
-  tagged `split-v1`. Each carries parquet + byte-stable JSONL + manifests (+ holdout id lists and
-  ground truth privately); the publish step round-trips every file byte for byte.
+  tagged `split-v2`. The train repo carries the chat-ready Parquet (`target`/`messages` baked in)
+  plus the public manifest; the holdout repo carries the id lists and private manifest only — the
+  holdout rows and the duplicate JSONLs are not published (nothing consumes them at runtime;
+  scoring ground truth flows from upstream). `split-v1` remains on the Hub untouched as history.
+  The publish step prunes stale files and round-trips the tag's exact file set byte for byte.
+- **Credits**: the dataset cards cite LiveBench (paper, repository, Apache-2.0) and MMLU (paper,
+  `cais/mmlu`, MIT), state the 70/30 split method (seed 42, per-source SHA-256-derived seeds,
+  2024-11-25 release cutoff) and list the pinned upstream revisions.
 - **Pinned**: `benchmarks.livebench.revisions` in both challenge configs; `prepare` loads by
-  revision, so a local regeneration reproduces the published split (verified: fresh `make data`
-  is byte-identical to the published artifact).
+  revision, so a local regeneration reproduces the published split (verified byte-identical), and
+  the manifest records those pins (regression-tested).
 - **Consumed**: the judge (`colab/run_evaluation.py`) downloads the tagged artifact and verifies
-  it; a judged run without `HF_TOKEN` refuses to start instead of regenerating. Proven on a real
-  T4 session: smoke run consumed the artifact end to end.
+  it (`verify_published`: manifest hashes, id-list completeness); a judged run without
+  `HF_TOKEN` refuses to start instead of regenerating. Proven on real T4 sessions.
 - **Pinned grader**: `inspect_evals` installs from commit `463b5bd3…`, and the setup marker
   reinstalls on a pin bump.
-- **Re-run baseline on split-v1** (Tesla T4, float16, full holdout scope): LiveBench avg **0.3416**
-  (IF 0.4832 / DA 0.2000), retention 0.400, format 0.8333, median 99.2 tok/s — replaces the
-  pre-artifact baseline (LiveBench 0.3855) in `results/`; the deltas are GPU sampling variance at
-  temperature 0.6, and the data inputs are now identical by construction.
+- **Baseline re-runs** (Tesla T4, float16, full holdout scope): split-v1 → LiveBench avg 0.3416
+  (IF 0.4832 / DA 0.2000), retention 0.400, format 0.8333, median 99.2 tok/s. The split-v2
+  packaging changes no row membership, so the judged set is identical; `results/` records the
+  current config fingerprint. Deltas versus the pre-artifact baseline are GPU sampling variance
+  at temperature 0.6; the data inputs are now identical by construction.
+- **Training boilerplate** (on `main`): standalone `train.py`/`train.ipynb` load the published
+  split directly; the chat transformation lives in the dataset, so the files shrank and
+  `build_messages` is gone.
 
 ## Verdict in three lines
 
