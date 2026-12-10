@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Evaluation guide · Sub-1B Fine-Tuning Hackathon</title>
+  <meta name="description" content="How the evaluator sends each task type and what a good answer looks like." />
+  <script type="module" src="https://ui-sdk.dev/web@0.js"></script>
+  <link rel="stylesheet" href="https://ui-sdk.dev/web@0.css" />
+  <link rel="stylesheet" href="assets/site.css" />
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+</head>
+<body data-page="guide">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="sticky-top">
+  <header class="site-header">
+    <div class="shell">
+      <a class="brand" href="index.html">
+        <span class="brand-mark">S1B</span>
+        <span>Sub-1B Fine-Tuning<small>Hackathon evaluation</small></span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="index.html" data-nav="info">Info</a>
+        <a href="guide.html" data-nav="guide">Guide</a>
+        <a href="submit.html" data-nav="submit">Submit</a>
+        <a href="leaderboard.html" data-nav="leaderboard">Leaderboard</a>
+      </nav>
+    </div>
+  </header>
+  <div class="deadline-banner">
+    <div class="shell">
+      <span>Submission deadline: 15 Dec 2026, 12:00 IST (06:30 UTC)</span>
+      <span class="deadline-countdown" data-deadline="2026-12-15T06:30:00Z" role="timer">…</span>
+    </div>
+  </div>
+  </div>
+  <main class="shell" id="main">
+
+<section class="hero" style="padding-bottom:24px">
+  <p class="eyebrow">Guide</p>
+  <h1>What the evaluator sends, and what it expects back.</h1>
+  <p class="lead">
+    Every task is a plain chat-completion request. The model answers with text; the harness grades
+    that text with deterministic checkers. No logits, tools, custom server, or participant code are used.
+  </p>
+</section>
+
+<section class="section">
+  <article class="card">
+    <h3>Request format</h3>
+    <ul class="checklist">
+      <li><strong>User message:</strong> the task prompt. LiveBench supplies its own prompt and source data.</li>
+      <li><strong>System prompt:</strong> the optional manifest value, at most 512 characters. Applied to MMLU and Suite C only; LiveBench uses its own fixed system prompt.</li>
+      <li><strong>Decoding:</strong> <span class="mono">max_tokens 1024</span>, <span class="mono">temperature 0.6</span>, <span class="mono">top_p 0.95</span>, <span class="mono">seed 42</span>.</li>
+      <li><strong>Output:</strong> the message text. For MMLU, only text outside complete <span class="mono">&lt;think&gt;…&lt;/think&gt;</span> blocks is graded.</li>
+    </ul>
+  </article>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <div>
+      <p class="eyebrow">Task types</p>
+      <h2>Constrained generation</h2>
+    </div>
+    <p>LiveBench <span class="mono">instruction_following</span></p>
+  </div>
+  <article class="card">
+    <dl class="spec-list">
+      <div><dt>Input</dt><dd>An instruction plus source text. Every constraint is stated in the prompt.</dd></div>
+      <div><dt>Expected output</dt><dd>Free-form text that satisfies every constraint.</dd></div>
+      <div><dt>Critical</dt><dd>Do not add headings, explanations, or extra answers unless the prompt asks for them.</dd></div>
+    </dl>
+    <p class="example-label">Illustrative example</p>
+    <div class="example">Prompt:
+Write one sentence with exactly seven words and no commas.
+
+Answer:
+The small model follows every stated constraint.</div>
+  </article>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <div>
+      <p class="eyebrow">Task types</p>
+      <h2>Structured generation</h2>
+    </div>
+    <p>LiveBench <span class="mono">data_analysis</span></p>
+  </div>
+  <article class="card">
+    <dl class="spec-list">
+      <div><dt>Input</dt><dd>A table or data prompt. The prompt names the required output shape.</dd></div>
+      <div><dt>Expected output</dt><dd>JSON, a reformatted table, or a join mapping, exactly as requested.</dd></div>
+      <div><dt>Critical</dt><dd>The checker parses the text. Prose around a strict format can make the answer fail.</dd></div>
+    </dl>
+    <p class="example-label">Illustrative example</p>
+    <div class="example">Prompt:
+Return the joined rows as a JSON array.
+
+Answer:
+[{"id": 1, "name": "Ada"}, {"id": 2, "name": "Lin"}]</div>
+  </article>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <div>
+      <p class="eyebrow">Task types</p>
+      <h2>Multiple choice</h2>
+    </div>
+    <p>MMLU retention</p>
+  </div>
+  <article class="card">
+    <dl class="spec-list">
+      <div><dt>Input</dt><dd>The fixed prompt below: one question, four choices A–D.</dd></div>
+      <div><dt>Expected output</dt><dd>A format-compliant reply whose visible text ends with <span class="mono">Answer: X</span>.</dd></div>
+      <div><dt>Critical</dt><dd>The response must stop cleanly, keep <span class="mono">&lt;think&gt;</span> tags balanced, and contain a final <span class="mono">Answer: X</span>.</dd></div>
+    </dl>
+    <p class="example-label">Fixed input template</p>
+    <div class="example">Answer the following multiple-choice question. End your response with exactly 'Answer: X' where X is A, B, C, or D.
+
+Question: Which planet is known as the Red Planet?
+A. Venus
+B. Mars
+C. Jupiter
+D. Saturn</div>
+    <p class="example-label">Valid output example</p>
+    <div class="example">&lt;think&gt;Mars is the Red Planet.&lt;/think&gt;
+Answer: B</div>
+    <p class="muted small" style="margin-top:10px">Format compliance requires <span class="mono">finish_reason == "stop"</span>, balanced reasoning tags, and a final <span class="mono">Answer: X</span> in the visible text.</p>
+  </article>
+</section>
+
+<section class="section">
+  <article class="card soft">
+    <h3>Optional Suite C</h3>
+    <p class="muted small">
+      Suite C is organizer-only and disabled by default. When enabled, its custom prompts are graded by
+      <span class="mono">multiple_choice</span>, <span class="mono">exact_match</span>,
+      <span class="mono">json_keys</span>, or <span class="mono">regex_and_forbidden</span>.
+      Keep it disabled with the generated MMLU holdout, which already overlaps the retention suite.
+    </p>
+  </article>
+</section>
+
+<section class="section">
+  <div class="actions">
+    <a class="btn primary" href="submit.html">Submit a model</a>
+    <a class="btn" href="leaderboard.html">View leaderboard</a>
+  </div>
+</section>
+
+  </main>
+  <footer>
+    <div class="shell">Have fun !!</div>
+  </footer>
+  <script type="module">
+    import { setActiveNav, initDeadline } from "./assets/ui.js";
+    setActiveNav();
+    initDeadline();
+  </script>
+</body>
+</html>
