@@ -81,4 +81,4 @@ scoring:
 data_artifact:
   train_repo: "ButterHost/hackathon-sub1b-train"       # public
   holdout_repo: "ButterHost/hackathon-sub1b-holdout"   # private; needs HF_TOKEN to read
-  tag: "split-v1"
+  tag: "split-v2"

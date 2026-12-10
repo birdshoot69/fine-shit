@@ -255,8 +255,38 @@ def write_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> int:
     return count
 
 
+def target_for(record: dict[str, Any]) -> str:
+    """The assistant-side training target, baked into the artifact.
+
+    MMLU rows target ``Answer: X``; data-analysis rows target their JSON reference;
+    instruction-following rows carry constraints only and have no target, so supervised training
+    on them is the participant's design decision.
+    """
+    task_type = str(record.get("task_type") or "")
+    if task_type == "multiple_choice":
+        return str(record.get("response") or "")
+    if task_type == "structured_generation" and record.get("reference") is not None:
+        return json.dumps(record["reference"], ensure_ascii=False, sort_keys=True)
+    return ""
+
+
+def messages_for(record: dict[str, Any]) -> str:
+    """The chat-formatted SFT example as a JSON-encoded ``messages`` list, or '' when no target."""
+    prompt = str(record.get("prompt") or "")
+    target = target_for(record)
+    if not prompt or not target:
+        return ""
+    return json.dumps(
+        [{"role": "user", "content": prompt}, {"role": "assistant", "content": target}],
+        ensure_ascii=False,
+    )
+
+
 def flatten_record(record: dict[str, Any]) -> dict[str, Any]:
-    """A stable, flat row for Parquet; nested values are JSON-encoded strings."""
+    """A stable, flat row for Parquet; nested values are JSON-encoded strings.
+
+    ``target`` and ``messages`` carry the training transformation so consumers need none.
+    """
     return {
         "id": str(record["id"]),
         "split": str(record["split"]),
@@ -288,6 +318,8 @@ def flatten_record(record: dict[str, Any]) -> dict[str, Any]:
             if record.get("kwargs") is not None
             else ""
         ),
+        "target": target_for(record),
+        "messages": messages_for(record),
     }
 
 
@@ -464,7 +496,8 @@ def prepare_splits(
 
     source_meta = {
         f"livebench/{category}": {
-            "revision": revisions.get(f"livebench/{category}"),
+            "revision": config.benchmarks.livebench.revisions.get(category)
+            or revisions.get(f"livebench/{category}"),
             "release_date": config.benchmarks.livebench.release_date,
         }
         for category in config.benchmarks.livebench.categories
@@ -637,11 +670,15 @@ def load_split(
 
 PARQUET_LOCAL_TO_HUB = {
     "train.parquet": "data/train-00000-of-00001.parquet",
-    "holdout.parquet": "data/holdout-00000-of-00001.parquet",
 }
 PUBLIC_MANIFEST_HUB_PATH = "split_manifest.json"
 PRIVATE_MANIFEST_HUB_PATH = "holdout_manifest.json"
 
+# The published artifact is trimmed to what consumers use. The train repository carries the
+# participant-facing Parquet (chat-ready `target`/`messages` baked in) plus the public manifest;
+# the duplicate JSONLs stay local only (they are the byte-stable regeneration format). The
+# holdout repository carries the id lists and private manifest only: scoring ground truth flows
+# from the upstream datasets, so the holdout rows are an audit copy nobody loads at runtime.
 
 ID_LIST_NAMES = ("livebench_ids.json", "mmlu_ids.json", "private_holdout.jsonl")
 
@@ -653,26 +690,27 @@ def _hub_path(local_relative: str) -> str:
         return PUBLIC_MANIFEST_HUB_PATH
     if local_relative == "holdout/manifest.json":
         return PRIVATE_MANIFEST_HUB_PATH
-    if local_relative in PARQUET_LOCAL_TO_HUB.values() or local_relative in PARQUET_LOCAL_TO_HUB:
-        return PARQUET_LOCAL_TO_HUB.get(name, local_relative)
+    if local_relative in PARQUET_LOCAL_TO_HUB:
+        return PARQUET_LOCAL_TO_HUB[local_relative]
     if name in ID_LIST_NAMES:
         return f"ids/{name}"
-    parts = Path(local_relative).parts
-    if len(parts) == 2 and parts[0] in ("train", "holdout") and name.endswith(".jsonl"):
-        return f"splits/{name}"
     raise DataError(f"no published path for {local_relative!r}")
 
 
 def _card(name: str, split: str, count: int, manifest: dict[str, Any], tag: str) -> str:
     sources = "\n".join(
-        f"- `{source}` at `{meta.get('revision') or 'unpinned'}`"
+        f"- `{source}` at revision `{meta.get('revision') or 'unpinned'}`"
         for source, meta in sorted(manifest.get("sources", {}).items())
     )
-    license_note = (
-        "LiveBench-derived rows: Apache-2.0 (upstream LiveBench). "
-        "MMLU-derived rows: MIT (upstream cais/mmlu). Verify the upstream terms before "
-        "redistributing."
+    counts = manifest.get("counts", {})
+    by_source = counts.get("by_source", {}).get(split, {})
+    per_source = "\n".join(
+        f"| `{name}` | {value} |"
+        for name, value in sorted(by_source.items())
     )
+    seed = manifest.get("seed")
+    ratio = manifest.get("train_ratio")
+    cutoff = manifest.get("sources", {}).get("livebench/data_analysis", {}).get("release_date")
     return f"""---
 pretty_name: {name}
 license: other
@@ -682,8 +720,15 @@ task_categories:
 tags:
 - livebench
 - mmlu
+- instruction-following
+- data-analysis
+- multiple-choice
 - fine-tuning
 - hackathon
+source_datasets:
+- livebench/instruction_following
+- livebench/data_analysis
+- cais/mmlu
 ---
 
 # {name}
@@ -692,52 +737,89 @@ Artifact tag: `{tag}`. Load exactly this tag:
 
 ```python
 from datasets import load_dataset
-ds = load_dataset("{name}", revision="{tag}", split="train")
+ds = load_dataset("{name}", revision="{tag}", split="{split}")
 ```
 
 The `{split}` partition of the Sub-1B LLM Fine-Tuning Hackathon data: {count} rows.
 
-Generated with seed `{manifest.get('seed')}` from:
+## Credits
+
+This dataset is a derived, re-packaged selection of two public benchmarks; all content is theirs.
+
+- **LiveBench** — ["LiveBench: A Challenging, Contamination-Limited LLM Benchmark"](https://arxiv.org/abs/2406.19314)
+  (White et al., 2024), code at [github.com/LiveBench/LiveBench](https://github.com/LiveBench/LiveBench),
+  data on the Hub at [`livebench/*`](https://huggingface.co/livebench). This artifact derives rows
+  from the `instruction_following` and `data_analysis` categories. **License: Apache-2.0.**
+- **MMLU** — ["Measuring Massive Multitask Language Understanding"](https://arxiv.org/abs/2009.03300)
+  (Hendrycks et al., 2021), data on the Hub at [`cais/mmlu`](https://huggingface.co/datasets/cais/mmlu).
+  **License: MIT.**
+
+If you use this artifact, cite the two benchmarks above; this repository only froze, split and
+re-formatted their rows.
+
+## How it was split
+
+A deterministic partition of each source, produced by `hackathon-eval` from pinned upstream
+revisions (re-running the generation at those revisions reproduces these bytes):
+
+- master seed **{seed}**; each source is partitioned independently with a seed derived from
+  `{seed}` and the source name (SHA-256, first 8 bytes), shuffled with Python's `random.Random`;
+- train ratio **{ratio}** (exact per-source partition, duplicates removed by id first);
+- LiveBench rows are filtered to the active pool at the release cutoff below: added on or before
+  the cutoff and not removed before it;
+- the holdout side is **private** (separate repository); its question ids were never published
+  here.
+
+| Source | {split} rows |
+| --- | --- |
+{per_source}
+
+## Provenance (pinned upstream revisions)
 
 {sources}
 
-The Parquet schema is flat. `reference`, `kwargs` and `instruction_id_list` follow the record
-schema in the hackathon repository; `reference` and `kwargs` are JSON-encoded strings.
+- LiveBench release cutoff: `{cutoff}`
+- generator: `hackathon-eval` `prepare`/`publish` (see the repository's `data/README.md`)
 
-{license_note}
+## Schema notes
 
-Do not train on a holdout repository.
+Flat Parquet. `reference`, `kwargs` and `instruction_id_list` follow the record schema of the
+hackathon repository and are JSON-encoded strings. The `target` and `messages` columns carry the
+chat-formatted SFT example upstream: `target` is `Answer: X` for multiple-choice rows and the JSON
+reference for data-analysis rows; `messages` is the JSON-encoded user/assistant pair, empty for
+instruction-following rows (they publish constraints only, via `instruction_id_list` and `kwargs`).
+
+## Licenses
+
+LiveBench-derived rows: Apache-2.0 (upstream LiveBench). MMLU-derived rows: MIT (upstream
+`cais/mmlu`). Verify the upstream terms before redistributing. Do not train on a holdout
+repository.
 """
 
 
 def _check_tag_is_free(api: Any, repo_id: str, tag: str) -> None:
     refs = api.list_repo_refs(repo_id=repo_id, repo_type="dataset")
-    existing = [ref.tag for ref in refs.tags if ref.tag == tag]
-    if existing:
+    names = {getattr(ref, "name", None) or getattr(ref, "ref", "").removeprefix("refs/tags/")
+             for ref in refs.tags}
+    if tag in names:
         raise DataError(f"{repo_id} already carries tag {tag!r}; bump the artifact tag instead")
 
 
 def _upload_plan_train(output: Path) -> list[tuple[Path, str]]:
-    plan = [(output / "split_manifest.json", PUBLIC_MANIFEST_HUB_PATH)]
-    plan.append((output / "train.parquet", PARQUET_LOCAL_TO_HUB["train.parquet"]))
-    for jsonl in sorted((output / "train").glob("*.jsonl")):
-        plan.append((jsonl, _hub_path(f"train/{jsonl.name}")))
-    return plan
+    """Parquet (chat-ready) + public manifest; the JSONLs stay local."""
+    return [
+        (output / "split_manifest.json", PUBLIC_MANIFEST_HUB_PATH),
+        (output / "train.parquet", PARQUET_LOCAL_TO_HUB["train.parquet"]),
+    ]
 
 
 def _upload_plan_holdout(output: Path) -> list[tuple[Path, str]]:
-    plan = [
-        (output / "holdout.parquet", PARQUET_LOCAL_TO_HUB["holdout.parquet"]),
-        (output / "holdout" / HOLDOUT_MANIFEST_FILENAME, PRIVATE_MANIFEST_HUB_PATH),
-    ]
-    for name in ("livebench_ids.json", "mmlu_ids.json", "private_holdout.jsonl"):
+    """Id lists + private manifest + the optional Suite C file; no holdout rows."""
+    plan = [(output / "holdout" / HOLDOUT_MANIFEST_FILENAME, PRIVATE_MANIFEST_HUB_PATH)]
+    for name in ID_LIST_NAMES:
         path = output / "holdout" / name
         if path.is_file():
             plan.append((path, _hub_path(f"holdout/{name}")))
-    for jsonl in sorted((output / "holdout").glob("*.jsonl")):
-        if jsonl.name == HOLDOUT_EVAL_FILENAME:
-            continue
-        plan.append((jsonl, _hub_path(f"holdout/{jsonl.name}")))
     return plan
 
 
@@ -815,6 +897,18 @@ def publish_split(
         repo_type="dataset",
         commit_message=f"dataset card ({tag})",
     )
+    managed = {"README.md", ".gitattributes"}
+    for repo, plan in ((train_repo, plan_train), (holdout_repo, plan_holdout)):
+        planned = {hub_path for _, hub_path in plan}
+        for stale in api.list_repo_files(repo_id=repo, repo_type="dataset"):
+            if stale in planned or stale in managed:
+                continue
+            api.delete_file(
+                path_in_repo=stale,
+                repo_id=repo,
+                repo_type="dataset",
+                commit_message=f"trim {stale} ({tag}): no longer part of the published artifact",
+            )
     for repo in (train_repo, holdout_repo):
         api.create_tag(repo_id=repo, repo_type="dataset", tag=tag)
 
@@ -868,6 +962,12 @@ def _round_trip_check(
                         f"round trip failed: {hub_path} in {repo_name}@{tag} differs from the "
                         "uploaded bytes"
                     )
+            expected = {hub_path for _, hub_path in plan} | {"README.md", ".gitattributes"}
+            listed = set(api.list_repo_files(repo_id=repo_name, repo_type="dataset"))
+            if listed != expected:
+                raise DataError(
+                    f"round trip failed: {repo_name}@{tag} carries {sorted(listed - expected)}"
+                )
 
 
 def download_split(
@@ -876,8 +976,15 @@ def download_split(
     output_dir: Path | str = DEFAULT_DATA_DIR,
     tag: str | None = None,
     token: str | None = None,
+    rows: bool = False,
 ) -> dict[str, Any]:
-    """Reassemble the local data/ tree from the published Hub artifact and verify it."""
+    """Reassemble a working tree from the published artifact and verify it.
+
+    Judged runs (``rows=False``) fetch only what scoring consumes: the public manifest, the
+    holdout id lists and the private manifest. ``rows=True`` adds the participant-facing train
+    Parquet. The holdout rows are not published at all; the split itself was proven by
+    ``verify_splits`` at publish time.
+    """
     artifact = config.data_artifact
     if artifact is None:
         raise DataError(
@@ -908,13 +1015,13 @@ def download_split(
                 local_dir=str(snapshot_dir),
             )
             for hub_path in _published_files(snapshot_dir):
-                local = _download_target(hub_path, split)
+                local = _download_target(hub_path, split, rows=rows)
                 if local is None:
                     continue
                 target = output / local
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(snapshot_dir / hub_path, target)
-    summary = verify_splits(output)
+    summary = verify_published(output)
     return {
         "artifact": {
             "train_repo": artifact.train_repo,
@@ -933,8 +1040,8 @@ def _published_files(snapshot_dir: Path) -> list[str]:
     )
 
 
-def _download_target(hub_path: str, split: str) -> str | None:
-    """Where one published file lands in the local data/ tree; None skips it (README cards)."""
+def _download_target(hub_path: str, split: str, *, rows: bool) -> str | None:
+    """Where one published file lands in the local data/ tree; None skips it."""
     if hub_path == "README.md":
         return None  # the repo keeps its own tracked data/README.md, never the Hub card
     if Path(hub_path).name.startswith("."):
@@ -943,16 +1050,86 @@ def _download_target(hub_path: str, split: str) -> str | None:
     if split == "train":
         if hub_path == PUBLIC_MANIFEST_HUB_PATH:
             return "split_manifest.json"
-        if hub_path == PARQUET_LOCAL_TO_HUB["train.parquet"]:
+        if rows and hub_path == PARQUET_LOCAL_TO_HUB["train.parquet"]:
             return "train.parquet"
+        if not rows:
+            return None  # the train Parquet is participant-facing; scoring needs the manifest
     else:
         if hub_path == PRIVATE_MANIFEST_HUB_PATH:
             return "holdout/manifest.json"
-        if hub_path == PARQUET_LOCAL_TO_HUB["holdout.parquet"]:
-            return "holdout.parquet"
-    if len(parts) == 2 and parts[0] in ("splits", "ids"):
-        return f"{split}/{parts[1]}"
+        if len(parts) == 2 and parts[0] == "ids":
+            return f"holdout/{parts[1]}"
     raise DataError(f"unexpected file in the {split} artifact: {hub_path!r}")
+
+
+def verify_published(output_dir: Path | str = DEFAULT_DATA_DIR) -> dict[str, Any]:
+    """Verify a tree assembled from the published artifact.
+
+    Checks the manifest, the Parquet bytes and row counts it lists (only for files that were
+    fetched), and the holdout id lists against the manifest counts. The split's disjointness
+    was proven by ``verify_splits`` before the upload.
+    """
+    output = Path(output_dir)
+    manifest_path = output / "split_manifest.json"
+    if not manifest_path.is_file():
+        raise DataError(f"{manifest_path} is missing; the download is incomplete")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    fetched = {str(path.relative_to(output)) for path in output.rglob("*") if path.is_file()}
+    for entry in manifest["files"]["parquet"]:
+        local = str(Path(entry["path"]))
+        if local not in fetched:
+            continue  # the judge fetches the manifest only; participants add the Parquet
+        path = output / local
+        if sha256_file(path) != entry["sha256"]:
+            raise DataError(f"{local} does not match the manifest hash")
+        count = parquet_rows(path)
+        if count is not None and count != entry["count"]:
+            raise DataError(f"{local} holds {count} rows, manifest says {entry['count']}")
+
+    ids_path = output / "holdout" / "livebench_ids.json"
+    if not ids_path.is_file():
+        raise DataError(f"{ids_path} is missing; the download is incomplete")
+    livebench_ids = json.loads(ids_path.read_text(encoding="utf-8"))
+    by_source = manifest["counts"]["by_source"]["holdout"]
+    for name, count in sorted(by_source.items()):
+        if not name.startswith("livebench_"):
+            continue
+        category = name.removeprefix("livebench_")
+        found = len(livebench_ids.get(category, []))
+        if found != count:
+            raise DataError(
+                f"livebench_ids.json lists {found} {category} ids, manifest says {count}"
+            )
+    mmlu_ids = json.loads((output / "holdout" / "mmlu_ids.json").read_text(encoding="utf-8"))
+    if len(mmlu_ids) != by_source.get("mmlu"):
+        raise DataError(
+            f"mmlu_ids.json lists {len(mmlu_ids)} ids, manifest says {by_source.get('mmlu')}"
+        )
+
+    private_path = output / "holdout" / "manifest.json"
+    if private_path.is_file():
+        private = json.loads(private_path.read_text(encoding="utf-8"))
+        if sorted(private["ids"]["mmlu"]) != sorted(mmlu_ids):
+            raise DataError("holdout manifest and mmlu_ids.json disagree")
+        eval_entry = private["files"]["eval"]
+        eval_path = output / "holdout" / Path(eval_entry["path"]).name
+        if eval_path.is_file() and sha256_file(eval_path) != eval_entry["sha256"]:
+            raise DataError("private_holdout.jsonl does not match the private manifest hash")
+
+    return {
+        "train": manifest["counts"]["train"],
+        "holdout": manifest["counts"]["holdout"],
+        "train_pct": 100.0 * manifest["counts"]["train"]
+        / (manifest["counts"]["train"] + manifest["counts"]["holdout"]),
+        "holdout_pct": 100.0 * manifest["counts"]["holdout"]
+        / (manifest["counts"]["train"] + manifest["counts"]["holdout"]),
+        "by_source": {
+            "train": manifest["counts"]["by_source"]["train"],
+            "holdout": manifest["counts"]["by_source"]["holdout"],
+        },
+        "mode": "published",
+    }
 
 
 # --------------------------------------------------------------------------- CLI
@@ -1004,6 +1181,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     download.add_argument("--config", type=Path, default=DEFAULT_CHALLENGE_PATH)
     download.add_argument("--output", type=Path, default=DEFAULT_DATA_DIR)
     download.add_argument("--tag", help="override the artifact tag from the config")
+    download.add_argument(
+        "--rows", action="store_true", help="also fetch the participant-facing train Parquet"
+    )
 
     args = parser.parse_args(argv)
     try:
@@ -1038,7 +1218,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "download":
             config = ChallengeConfig.load(args.config)
-            info = download_split(config, output_dir=args.output, tag=args.tag)
+            info = download_split(config, output_dir=args.output, tag=args.tag, rows=args.rows)
             artifact = info["artifact"]
             print(
                 f"downloaded {artifact['train_repo']} and {artifact['holdout_repo']} "

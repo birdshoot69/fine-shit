@@ -2,7 +2,7 @@ VENV ?= .venv
 PY := $(VENV)/bin/python
 TRAIN_REPO ?=
 HOLDOUT_REPO ?=
-TAG ?= split-v1
+TAG ?= split-v2
 CHALLENGE_CONFIG ?= configs/challenge.colab-t4.yaml
 
 .PHONY: help setup test lint demo data data-verify data-publish train-setup web clean

@@ -210,11 +210,12 @@ class _FakeHfApi:
 
     def create_repo(self, repo_id, repo_type=None, private=False, exist_ok=False):
         self.repos[repo_id] = private
-        self.files.setdefault(repo_id, {})
+        # the real Hub seeds .gitattributes on creation
+        self.files.setdefault(repo_id, {".gitattributes": b"*.gitattributes text"})
 
     def list_repo_refs(self, repo_id, repo_type=None):
         return SimpleNamespace(
-            tags=[SimpleNamespace(tag=t) for t in self.tags.get(repo_id, [])]
+            tags=[SimpleNamespace(name=t) for t in self.tags.get(repo_id, [])]
         )
 
     def upload_file(self, path_or_fileobj, path_in_repo, repo_id, repo_type=None, **kwargs):
@@ -228,6 +229,12 @@ class _FakeHfApi:
 
     def create_tag(self, repo_id, repo_type=None, tag=None, **kwargs):
         self.tags.setdefault(repo_id, []).append(tag)
+
+    def list_repo_files(self, repo_id, repo_type=None, revision=None):
+        return sorted(self.files.get(repo_id, {}))
+
+    def delete_file(self, path_in_repo, repo_id, repo_type=None, **kwargs):
+        self.files.get(repo_id, {}).pop(path_in_repo, None)
 
     def snapshot_download(self, repo_id, repo_type=None, revision=None, local_dir=None):
         for name, data in self.files[repo_id].items():
@@ -319,7 +326,11 @@ def _write_full_split_tree(root: Path) -> None:
         "seed": 42,
         "train_ratio": 0.7,
         "holdout_ratio": 0.3,
-        "counts": {"train": len(train), "holdout": len(holdout)},
+        "counts": {
+            "train": len(train),
+            "holdout": len(holdout),
+            "by_source": {"train": {"mmlu": len(train)}, "holdout": {"mmlu": len(holdout)}},
+        },
         "files": {
             "train": [_file_entry(root / "train" / "mmlu.jsonl", len(train))],
             "holdout": holdout_entries,
@@ -349,18 +360,17 @@ def test_publish_uploads_everything_tags_both_and_survives_the_round_trip(tmp_pa
     train_paths = set(api.files["me/train"])
     holdout_paths = set(api.files["me/holdout"])
     assert train_paths == {
+        ".gitattributes",
         "split_manifest.json",
         "data/train-00000-of-00001.parquet",
-        "splits/mmlu.jsonl",
         "README.md",
     }
     assert holdout_paths == {
-        "data/holdout-00000-of-00001.parquet",
+        ".gitattributes",
         "holdout_manifest.json",
         "ids/livebench_ids.json",
         "ids/mmlu_ids.json",
         "ids/private_holdout.jsonl",
-        "splits/mmlu.jsonl",
         "README.md",
     }
     assert info["train_rows"] == 2 and info["holdout_rows"] == 1
@@ -422,13 +432,17 @@ def test_download_reassembles_the_tree_and_verifies(tmp_path, monkeypatch):
     fresh = tmp_path / "fresh"
     info = download_split(_artifact_config(), output_dir=fresh)
     assert (fresh / "split_manifest.json").is_file()
-    assert (fresh / "train.parquet").is_file()
-    assert (fresh / "train" / "mmlu.jsonl").is_file()
-    assert (fresh / "holdout.parquet").is_file()
-    assert (fresh / "holdout" / "mmlu.jsonl").is_file()
+    assert not (fresh / "train.parquet").is_file()  # judge mode fetches the manifest only
     assert (fresh / "holdout" / "manifest.json").is_file()
+    assert (fresh / "holdout" / "livebench_ids.json").is_file()
+    assert (fresh / "holdout" / "mmlu_ids.json").is_file()
     assert (fresh / "holdout" / "private_holdout.jsonl").is_file()
+    assert not (fresh / "holdout" / "mmlu.jsonl").exists()  # holdout rows are not published
     assert info["summary"]["train"] == 2 and info["summary"]["holdout"] == 1
+
+    with_rows = tmp_path / "with-rows"
+    download_split(_artifact_config(), output_dir=with_rows, rows=True)
+    assert (with_rows / "train.parquet").is_file()
 
 
 def test_download_skips_hub_housekeeping_files(tmp_path, monkeypatch):
@@ -440,9 +454,112 @@ def test_download_skips_hub_housekeeping_files(tmp_path, monkeypatch):
     _FakeHfApi.files["me/train"][".gitattributes"] = b"* text=auto"
     _FakeHfApi.files["me/holdout"][".gitattributes"] = b"* text=auto"
     fresh = tmp_path / "fresh"
-    download_split(_artifact_config(), output_dir=fresh)
+    download_split(_artifact_config(), output_dir=fresh, rows=True)
     assert not (fresh / ".gitattributes").exists()
     assert not (fresh / "README.md").exists()
+
+
+def test_published_card_credits_the_sources(tmp_path):
+    root = tmp_path / "data"
+    _write_full_split_tree(root)
+    manifest = json.loads((root / "split_manifest.json").read_text())
+    manifest["sources"] = {
+        "livebench/data_analysis": {"revision": "31b9661", "release_date": "2024-11-25"},
+        "cais/mmlu": {"revision": "c30699e"},
+    }
+    from hackathon_eval.data import _card
+
+    card = _card("me/train", "train", 2, manifest, "split-v2")
+    assert "LiveBench: A Challenging, Contamination-Limited LLM Benchmark" in card
+    assert "Measuring Massive Multitask Language Understanding" in card
+    assert "github.com/LiveBench/LiveBench" in card
+    assert "cais/mmlu" in card
+    assert "Apache-2.0" in card and "MIT" in card
+    assert "seed **42**" in card and "train ratio **0.7**" in card
+    assert "31b9661" in card and "c30699e" in card
+    assert card.count("revision `") >= 2
+
+
+def test_manifest_records_the_config_pinned_livebench_revisions(tmp_path, monkeypatch):
+    """A pinned revision must reach the manifest even though nothing is fetched ad hoc."""
+
+    captured = {}
+
+    class _FakeDataset(list):
+        def shuffle(self, seed=None):
+            return self
+
+        def select(self, rng):
+            return [self[i] for i in rng]
+
+    def fake_load_dataset(name, subset=None, split=None, revision=None, **kwargs):
+        captured[name] = revision
+        if name == "cais/mmlu":
+            return _FakeDataset(
+                [
+                    {
+                        "question": "Q?",
+                        "choices": ["a", "b", "c", "d"],
+                        "answer": 1,
+                        "subject": "anatomy",
+                    }
+                ]
+            )
+        return [
+            {
+                "question_id": "q1",
+                "turns": ["t"],
+                "task": "task_one",
+                "task_prompt": None,
+                "instruction_id_list": [],
+                "kwargs": [],
+                "ground_truth": None,
+                "livebench_release_date": "2024-06-01",
+                "livebench_removal_date": None,
+            }
+        ]
+
+    monkeypatch.setattr("datasets.load_dataset", fake_load_dataset)
+
+    config = ChallengeConfig.model_validate(
+        challenge_dict(
+            **{"benchmarks__livebench__categories": ["instruction_following"],
+               "benchmarks__livebench__revisions": {"instruction_following": "0abc123"}}
+        )
+    )
+    from hackathon_eval.data import SplitSettings, prepare_splits
+
+    prepare_splits(config, SplitSettings(), output_dir=tmp_path)
+    manifest = json.loads((tmp_path / "split_manifest.json").read_text())
+    assert manifest["sources"]["livebench/instruction_following"]["revision"] == "0abc123"
+    assert captured["livebench/instruction_following"] == "0abc123"
+
+
+def test_flatten_record_bakes_the_training_transformation():
+    record = {
+        "id": "m",
+        "split": "train",
+        "category": "mmlu",
+        "task_type": "multiple_choice",
+        "prompt": "Q?",
+        "response": "Answer: B",
+        "answer": "B",
+    }
+    from hackathon_eval.data import flatten_record, messages_for, target_for
+
+    flat = flatten_record(record)
+    assert flat["target"] == "Answer: B"
+    assert json.loads(flat["messages"]) == [
+        {"role": "user", "content": "Q?"},
+        {"role": "assistant", "content": "Answer: B"},
+    ]
+    constrained = {"id": "i", "split": "train", "category": "instruction_following",
+                   "task_type": "constrained_generation", "prompt": "Write 5 words."}
+    assert target_for(constrained) == "" and messages_for(constrained) == ""
+    analysis = {"id": "d", "split": "train", "category": "data_analysis",
+                "task_type": "structured_generation", "prompt": "p",
+                "reference": {"city": "Paris"}}
+    assert json.loads(flatten_record(analysis)["target"]) == {"city": "Paris"}
 
 
 def test_download_requires_an_artifact(tmp_path):
