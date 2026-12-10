@@ -1,0 +1,7 @@
+display_name: Base-Baseline
+technique: normal
+submission_type: merged_hf
+model_source: Qwen/Qwen3-0.6B-Base
+revision: da87bfb608c14b7cf20ba1ce41287e8de496c0cd
+system_prompt: null
+notes: null
