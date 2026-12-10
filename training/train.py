@@ -1,4 +1,9 @@
-"""Barebones Qwen3-0.6B boilerplate: load rows, implement train(), export the model."""
+"""Barebones Qwen3-0.6B boilerplate: load rows, implement train(), export the model.
+
+The train split comes from the published Hugging Face artifact
+(`ButterHost/hackathon-sub1b-train`, tagged `split-v1`), the same frozen split the judge scores
+against. Pass `path=` to read a local Parquet instead.
+"""
 
 from __future__ import annotations
 
@@ -7,14 +12,19 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "data" / "train.parquet"
+TRAIN_ARTIFACT = "ButterHost/hackathon-sub1b-train"
+TRAIN_TAG = "split-v1"
 EXPORT = ROOT / "training" / "export"
 
 
-def load_rows(path: Path = DATA) -> list[dict[str, Any]]:
+def load_rows(
+    repo: str = TRAIN_ARTIFACT, *, revision: str = TRAIN_TAG, path: Path | None = None
+) -> list[dict[str, Any]]:
     from datasets import load_dataset
 
-    return list(load_dataset("parquet", data_files=str(path), split="train"))
+    if path is not None:
+        return list(load_dataset("parquet", data_files=str(path), split="train"))
+    return list(load_dataset(repo, revision=revision, split="train"))
 
 
 def build_messages(record: dict[str, Any]) -> list[dict[str, str]] | None:
