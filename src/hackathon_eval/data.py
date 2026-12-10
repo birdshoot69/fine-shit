@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
 import os
 import random
+import shutil
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime
@@ -104,6 +104,7 @@ def _is_active(row: dict[str, Any], release_date: date) -> bool:
 
 
 def _source_revision(repo: str, cache: dict[str, str | None]) -> str | None:
+    """The current Hub revision, for sources the config does not pin (development fallback)."""
     if repo in cache:
         return cache[repo]
     revision: str | None = None
@@ -134,8 +135,8 @@ def livebench_records(
     records: list[dict[str, Any]] = []
     for category in settings.categories:
         dataset_name = f"livebench/{category}"
-        dataset = load_dataset(dataset_name, split="test")
-        revision = _source_revision(dataset_name, revisions)
+        revision = settings.revisions.get(category) or _source_revision(dataset_name, revisions)
+        dataset = load_dataset(dataset_name, split="test", revision=revision)
         for row in dataset:
             if not _is_active(dict(row), cutoff):
                 continue
@@ -631,19 +632,68 @@ def load_split(
 
 # --------------------------------------------------------------------------- Hugging Face
 
+# Every published path has one canonical local path and one canonical Hub path. The mappings
+# below are the single source of truth for both directions (publish and download).
 
-def _card(name: str, split: str, count: int, manifest: dict[str, Any]) -> str:
+PARQUET_LOCAL_TO_HUB = {
+    "train.parquet": "data/train-00000-of-00001.parquet",
+    "holdout.parquet": "data/holdout-00000-of-00001.parquet",
+}
+PUBLIC_MANIFEST_HUB_PATH = "split_manifest.json"
+PRIVATE_MANIFEST_HUB_PATH = "holdout_manifest.json"
+
+
+ID_LIST_NAMES = ("livebench_ids.json", "mmlu_ids.json", "private_holdout.jsonl")
+
+
+def _hub_path(local_relative: str) -> str:
+    """Map a local path under data/ to its path inside the published Hub repository."""
+    name = Path(local_relative).name
+    if local_relative == "split_manifest.json":
+        return PUBLIC_MANIFEST_HUB_PATH
+    if local_relative == "holdout/manifest.json":
+        return PRIVATE_MANIFEST_HUB_PATH
+    if local_relative in PARQUET_LOCAL_TO_HUB.values() or local_relative in PARQUET_LOCAL_TO_HUB:
+        return PARQUET_LOCAL_TO_HUB.get(name, local_relative)
+    if name in ID_LIST_NAMES:
+        return f"ids/{name}"
+    parts = Path(local_relative).parts
+    if len(parts) == 2 and parts[0] in ("train", "holdout") and name.endswith(".jsonl"):
+        return f"splits/{name}"
+    raise DataError(f"no published path for {local_relative!r}")
+
+
+def _card(name: str, split: str, count: int, manifest: dict[str, Any], tag: str) -> str:
     sources = "\n".join(
         f"- `{source}` at `{meta.get('revision') or 'unpinned'}`"
         for source, meta in sorted(manifest.get("sources", {}).items())
     )
+    license_note = (
+        "LiveBench-derived rows: Apache-2.0 (upstream LiveBench). "
+        "MMLU-derived rows: MIT (upstream cais/mmlu). Verify the upstream terms before "
+        "redistributing."
+    )
     return f"""---
 pretty_name: {name}
+license: other
+license_name: apache-2.0-and-mit
 task_categories:
 - text-generation
+tags:
+- livebench
+- mmlu
+- fine-tuning
+- hackathon
 ---
 
 # {name}
+
+Artifact tag: `{tag}`. Load exactly this tag:
+
+```python
+from datasets import load_dataset
+ds = load_dataset("{name}", revision="{tag}", split="train")
+```
 
 The `{split}` partition of the Sub-1B LLM Fine-Tuning Hackathon data: {count} rows.
 
@@ -652,91 +702,257 @@ Generated with seed `{manifest.get('seed')}` from:
 {sources}
 
 The Parquet schema is flat. `reference`, `kwargs` and `instruction_id_list` follow the record
-schema in the hackathon repository; `reference` and `kwargs` are JSON-encoded strings. Check the
-upstream dataset licenses before redistributing.
+schema in the hackathon repository; `reference` and `kwargs` are JSON-encoded strings.
+
+{license_note}
 
 Do not train on a holdout repository.
 """
 
 
-def push_to_hub(
+def _check_tag_is_free(api: Any, repo_id: str, tag: str) -> None:
+    refs = api.list_repo_refs(repo_id=repo_id, repo_type="dataset")
+    existing = [ref.tag for ref in refs.tags if ref.tag == tag]
+    if existing:
+        raise DataError(f"{repo_id} already carries tag {tag!r}; bump the artifact tag instead")
+
+
+def _upload_plan_train(output: Path) -> list[tuple[Path, str]]:
+    plan = [(output / "split_manifest.json", PUBLIC_MANIFEST_HUB_PATH)]
+    plan.append((output / "train.parquet", PARQUET_LOCAL_TO_HUB["train.parquet"]))
+    for jsonl in sorted((output / "train").glob("*.jsonl")):
+        plan.append((jsonl, _hub_path(f"train/{jsonl.name}")))
+    return plan
+
+
+def _upload_plan_holdout(output: Path) -> list[tuple[Path, str]]:
+    plan = [
+        (output / "holdout.parquet", PARQUET_LOCAL_TO_HUB["holdout.parquet"]),
+        (output / "holdout" / HOLDOUT_MANIFEST_FILENAME, PRIVATE_MANIFEST_HUB_PATH),
+    ]
+    for name in ("livebench_ids.json", "mmlu_ids.json", "private_holdout.jsonl"):
+        path = output / "holdout" / name
+        if path.is_file():
+            plan.append((path, _hub_path(f"holdout/{name}")))
+    for jsonl in sorted((output / "holdout").glob("*.jsonl")):
+        if jsonl.name == HOLDOUT_EVAL_FILENAME:
+            continue
+        plan.append((jsonl, _hub_path(f"holdout/{jsonl.name}")))
+    return plan
+
+
+def publish_split(
     *,
     output_dir: Path | str = DEFAULT_DATA_DIR,
     train_repo: str,
     holdout_repo: str,
-    private_holdout: bool = True,
+    tag: str,
     token: str | None = None,
 ) -> dict[str, Any]:
-    """Upload the two Parquet files to separate Hub repositories, train public, holdout private."""
+    """Verify the local split, upload it to two Hub repositories, tag both, prove the round trip.
+
+    The train repository is public; the holdout repository is private and carries the ground
+    truth. Consumers load by ``tag`` so a future upstream rotation cannot change what they get.
+    """
     if not train_repo.strip() or not holdout_repo.strip():
         raise DataError("--train-repo and --holdout-repo are required")
     if train_repo.strip() == holdout_repo.strip():
         raise DataError("train and holdout must be different repositories")
+    if not tag.strip():
+        raise DataError("--tag is required, e.g. split-v1")
     output = Path(output_dir)
-    train_path = output / "train.parquet"
-    holdout_path = output / "holdout.parquet"
-    manifest_path = output / "split_manifest.json"
-    for path in (train_path, holdout_path, manifest_path):
-        if not path.is_file():
-            raise DataError(f"{path} is missing; run `prepare` first")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    counts = manifest["counts"]
+    verify_splits(output)
+
+    plan_train = _upload_plan_train(output)
+    plan_holdout = _upload_plan_holdout(output)
+    manifest = json.loads((output / "split_manifest.json").read_text(encoding="utf-8"))
+    # fail fast if the private manifest is unreadable; its content is checked by verify_splits
+    json.loads((output / "holdout" / HOLDOUT_MANIFEST_FILENAME).read_text(encoding="utf-8"))
 
     try:
         from huggingface_hub import HfApi
     except ImportError as exc:  # pragma: no cover - a core dependency
         raise DataError("huggingface_hub is not installed") from exc
-
     api = HfApi(token=token)
-    api.create_repo(repo_id=train_repo, repo_type="dataset", private=False, exist_ok=True)
-    api.upload_file(
-        path_or_fileobj=str(train_path),
-        path_in_repo="data/train-00000-of-00001.parquet",
-        repo_id=train_repo,
-        repo_type="dataset",
-    )
-    api.upload_file(
-        path_or_fileobj=io.BytesIO(
-            _card(train_repo, "train", counts["train"], manifest).encode("utf-8")
-        ),
-        path_in_repo="README.md",
-        repo_id=train_repo,
-        repo_type="dataset",
-    )
 
-    if private_holdout:
-        try:
-            existing = api.dataset_info(holdout_repo)
-        except Exception:  # noqa: BLE001 - missing repo or no access; create_repo handles it
-            existing = None
-        if existing is not None and not getattr(existing, "private", True):
-            raise DataError(
-                f"{holdout_repo} already exists and is public; refusing to upload the holdout"
+    try:
+        existing = api.dataset_info(holdout_repo)
+    except Exception:  # noqa: BLE001 - missing repo or no access; create_repo handles it
+        existing = None
+    if existing is not None and not getattr(existing, "private", True):
+        raise DataError(
+            f"{holdout_repo} already exists and is public; refusing to upload the holdout"
+        )
+    api.create_repo(repo_id=train_repo, repo_type="dataset", private=False, exist_ok=True)
+    api.create_repo(repo_id=holdout_repo, repo_type="dataset", private=True, exist_ok=True)
+    for repo in (train_repo, holdout_repo):
+        _check_tag_is_free(api, repo, tag)
+
+    for plan, repo in ((plan_train, train_repo), (plan_holdout, holdout_repo)):
+        for local_path, hub_path in plan:
+            if not local_path.is_file():
+                raise DataError(f"{local_path} is missing; run `prepare` first")
+            api.upload_file(
+                path_or_fileobj=str(local_path),
+                path_in_repo=hub_path,
+                repo_id=repo,
+                repo_type="dataset",
+                commit_message=f"publish {hub_path} ({tag})",
             )
-    api.create_repo(
-        repo_id=holdout_repo, repo_type="dataset", private=private_holdout, exist_ok=True
-    )
     api.upload_file(
-        path_or_fileobj=str(holdout_path),
-        path_in_repo="data/holdout-00000-of-00001.parquet",
-        repo_id=holdout_repo,
+        path_or_fileobj=_card(train_repo, "train", manifest["counts"]["train"], manifest, tag)
+        .encode("utf-8"),
+        path_in_repo="README.md",
+        repo_id=train_repo,
         repo_type="dataset",
+        commit_message=f"dataset card ({tag})",
     )
     api.upload_file(
-        path_or_fileobj=io.BytesIO(
-            _card(holdout_repo, "holdout", counts["holdout"], manifest).encode("utf-8")
-        ),
+        path_or_fileobj=_card(holdout_repo, "holdout", manifest["counts"]["holdout"], manifest, tag)
+        .encode("utf-8"),
         path_in_repo="README.md",
         repo_id=holdout_repo,
         repo_type="dataset",
+        commit_message=f"dataset card ({tag})",
+    )
+    for repo in (train_repo, holdout_repo):
+        api.create_tag(repo_id=repo, repo_type="dataset", tag=tag)
+
+    _round_trip_check(
+        api,
+        train_repo_name=train_repo,
+        holdout_repo_name=holdout_repo,
+        plan_train=plan_train,
+        plan_holdout=plan_holdout,
+        tag=tag,
     )
     return {
         "train_repo": train_repo,
         "holdout_repo": holdout_repo,
-        "private_holdout": private_holdout,
-        "train_rows": counts["train"],
-        "holdout_rows": counts["holdout"],
+        "tag": tag,
+        "train_rows": manifest["counts"]["train"],
+        "holdout_rows": manifest["counts"]["holdout"],
+        "train_files": [hub_path for _, hub_path in plan_train],
+        "holdout_files": [hub_path for _, hub_path in plan_holdout],
     }
+
+
+def _round_trip_check(
+    api: Any,
+    *,
+    train_repo_name: str,
+    holdout_repo_name: str,
+    plan_train: list[tuple[Path, str]],
+    plan_holdout: list[tuple[Path, str]],
+    tag: str,
+) -> None:
+    """Re-download both repositories at the tag and prove the bytes survived the upload."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as scratch:
+        scratch_dir = Path(scratch)
+        for repo_name, plan in (
+            (train_repo_name, plan_train),
+            (holdout_repo_name, plan_holdout),
+        ):
+            snapshot_dir = scratch_dir / repo_name.replace("/", "__")
+            api.snapshot_download(
+                repo_id=repo_name, repo_type="dataset", revision=tag, local_dir=str(snapshot_dir)
+            )
+            for local_path, hub_path in plan:
+                downloaded = snapshot_dir / hub_path
+                if not downloaded.is_file():
+                    raise DataError(f"round trip failed: {repo_name}@{tag} lacks {hub_path}")
+                if sha256_file(downloaded) != sha256_file(local_path):
+                    raise DataError(
+                        f"round trip failed: {hub_path} in {repo_name}@{tag} differs from the "
+                        "uploaded bytes"
+                    )
+
+
+def download_split(
+    config: ChallengeConfig,
+    *,
+    output_dir: Path | str = DEFAULT_DATA_DIR,
+    tag: str | None = None,
+    token: str | None = None,
+) -> dict[str, Any]:
+    """Reassemble the local data/ tree from the published Hub artifact and verify it."""
+    artifact = config.data_artifact
+    if artifact is None:
+        raise DataError(
+            "the challenge config does not name a data_artifact; run `publish` first or "
+            "prepare locally"
+        )
+    tag = tag or artifact.tag
+    output = Path(output_dir)
+    try:
+        from huggingface_hub import HfApi
+    except ImportError as exc:  # pragma: no cover - a core dependency
+        raise DataError("huggingface_hub is not installed") from exc
+    api = HfApi(token=token)
+
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as scratch:
+        scratch_dir = Path(scratch)
+        for repo, split in (
+            (artifact.train_repo, "train"),
+            (artifact.holdout_repo, "holdout"),
+        ):
+            snapshot_dir = scratch_dir / split
+            api.snapshot_download(
+                repo_id=repo,
+                repo_type="dataset",
+                revision=tag,
+                local_dir=str(snapshot_dir),
+            )
+            for hub_path in _published_files(snapshot_dir):
+                local = _download_target(hub_path, split)
+                if local is None:
+                    continue
+                target = output / local
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(snapshot_dir / hub_path, target)
+    summary = verify_splits(output)
+    return {
+        "artifact": {
+            "train_repo": artifact.train_repo,
+            "holdout_repo": artifact.holdout_repo,
+            "tag": tag,
+        },
+        "summary": summary,
+    }
+
+
+def _published_files(snapshot_dir: Path) -> list[str]:
+    return sorted(
+        str(path.relative_to(snapshot_dir))
+        for path in snapshot_dir.rglob("*")
+        if path.is_file() and ".cache" not in path.parts
+    )
+
+
+def _download_target(hub_path: str, split: str) -> str | None:
+    """Where one published file lands in the local data/ tree; None skips it (README cards)."""
+    if hub_path == "README.md":
+        return None  # the repo keeps its own tracked data/README.md, never the Hub card
+    if Path(hub_path).name.startswith("."):
+        return None  # Hub housekeeping files (.gitattributes, cache metadata)
+    parts = Path(hub_path).parts
+    if split == "train":
+        if hub_path == PUBLIC_MANIFEST_HUB_PATH:
+            return "split_manifest.json"
+        if hub_path == PARQUET_LOCAL_TO_HUB["train.parquet"]:
+            return "train.parquet"
+    else:
+        if hub_path == PRIVATE_MANIFEST_HUB_PATH:
+            return "holdout/manifest.json"
+        if hub_path == PARQUET_LOCAL_TO_HUB["holdout.parquet"]:
+            return "holdout.parquet"
+    if len(parts) == 2 and parts[0] in ("splits", "ids"):
+        return f"{split}/{parts[1]}"
+    raise DataError(f"unexpected file in the {split} artifact: {hub_path!r}")
 
 
 # --------------------------------------------------------------------------- CLI
@@ -768,17 +984,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         command = subparsers.add_parser(name, help=help_text)
         command.add_argument("--output", type=Path, default=DEFAULT_DATA_DIR)
 
-    push = subparsers.add_parser("push", help="upload the Parquet splits to the Hugging Face Hub")
-    push.add_argument("--output", type=Path, default=DEFAULT_DATA_DIR)
-    push.add_argument("--train-repo", required=True, help="public dataset repo for train.parquet")
-    push.add_argument(
-        "--holdout-repo", required=True, help="separate dataset repo for holdout.parquet"
+    publish = subparsers.add_parser(
+        "publish", help="verify the local split and upload it to two tagged Hub repositories"
     )
-    push.add_argument(
-        "--public-holdout",
-        action="store_true",
-        help="make the holdout repository public (not recommended)",
+    publish.add_argument("--output", type=Path, default=DEFAULT_DATA_DIR)
+    publish.add_argument(
+        "--train-repo", required=True, help="public dataset repo for the train split"
     )
+    publish.add_argument(
+        "--holdout-repo", required=True, help="private dataset repo for the holdout split"
+    )
+    publish.add_argument(
+        "--tag", required=True, help="Hub tag pinned on both repositories, e.g. split-v1"
+    )
+
+    download = subparsers.add_parser(
+        "download", help="reassemble data/ from the published artifact and verify it"
+    )
+    download.add_argument("--config", type=Path, default=DEFAULT_CHALLENGE_PATH)
+    download.add_argument("--output", type=Path, default=DEFAULT_DATA_DIR)
+    download.add_argument("--tag", help="override the artifact tag from the config")
 
     args = parser.parse_args(argv)
     try:
@@ -789,26 +1014,37 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"wrote {args.output}/split_manifest.json")
             _print_summary(verify_splits(args.output))
             return 0
-        if args.command == "push":
-            info = push_to_hub(
+        if args.command == "publish":
+            info = publish_split(
                 output_dir=args.output,
                 train_repo=args.train_repo,
                 holdout_repo=args.holdout_repo,
-                private_holdout=not args.public_holdout,
+                tag=args.tag,
             )
             print(
                 f"train   https://huggingface.co/datasets/{info['train_repo']} "
-                f"({info['train_rows']} rows, public)"
+                f"({info['train_rows']} rows, public, tag {info['tag']})"
             )
             print(
                 f"holdout https://huggingface.co/datasets/{info['holdout_repo']} "
-                f"({info['holdout_rows']} rows, private={info['private_holdout']})"
+                f"({info['holdout_rows']} rows, private, tag {info['tag']})"
             )
             print("load with:")
-            print(f'  load_dataset("{info["train_repo"]}", split="train")')
+            print(f'  load_dataset("{info["train_repo"]}", revision="{info["tag"]}")')
             print(
-                f'  load_dataset("{info["holdout_repo"]}", split="holdout", token=True)'
+                f'  load_dataset("{info["holdout_repo"]}", revision="{info["tag"]}", '
+                'split="holdout", token=True)'
             )
+            return 0
+        if args.command == "download":
+            config = ChallengeConfig.load(args.config)
+            info = download_split(config, output_dir=args.output, tag=args.tag)
+            artifact = info["artifact"]
+            print(
+                f"downloaded {artifact['train_repo']} and {artifact['holdout_repo']} "
+                f"at tag {artifact['tag']}"
+            )
+            _print_summary(info["summary"])
             return 0
         summary = verify_splits(args.output)
         _print_summary(summary)

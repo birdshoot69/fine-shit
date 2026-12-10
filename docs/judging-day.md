@@ -17,9 +17,13 @@ source .venv/bin/activate
 #    then restore the datasets/transformers pins the results were produced with
 uv pip install -e ".[dev,gpu,data]"
 uv pip install "inspect-ai==0.3.295"
-uv pip install "git+https://github.com/UKGovernmentBEIS/inspect_evals.git#subdirectory=packages/livebench"
+uv pip install "git+https://github.com/UKGovernmentBEIS/inspect_evals.git@463b5bd38e1b2c537a9ba771770912e248cc5882#subdirectory=packages/livebench"
 uv pip install "datasets==3.6.0" "transformers==4.51.3"
 ```
+
+The `inspect_evals` install is pinned to a commit, not `main`: the LiveBench task carries its own
+dataset revisions, and a moving ref could re-point the grader at a different question pool than the
+frozen split was built from (see `docs/dataset-audit.md`).
 
 The versions live in `pyproject.toml` extras: `gpu` (the pinned vLLM/torch/transformers/pynvml
 set), `data` (datasets), and `livebench` (inspect-ai plus the LiveBench package). The LiveBench
@@ -67,10 +71,15 @@ artifacts, or `KEEP=1` to leave it running for inspection. The launcher refuses 
 because the remote clone would not see uncommitted changes.
 
 `colab/run_evaluation.py` is what runs on the VM. It clones the repository at that ref, runs
-`setup_colab.sh`, prepares and verifies the 70/30 split, starts vLLM once through `check_server.py`,
-then runs the full baseline, the batch (`run-all --continue-on-error`), the leaderboard, and
-`env_report.py`. Full mode requires the holdout id files and scores the holdout side; it never falls
-back to the public source. `--smoke-test` is only for wiring.
+`setup_colab.sh`, downloads the frozen split published on the Hugging Face Hub
+(`data_artifact` in the challenge config) and verifies it, starts vLLM once through
+`check_server.py`, then runs the full baseline, the batch (`run-all --continue-on-error`), the
+leaderboard, and `env_report.py`. A judged run needs `HF_TOKEN` (read access to the private holdout
+repository) in the launcher's environment; `run_on_colab.sh` forwards it to the VM as `--env` and
+redacts it from every printed command. `DATA_TAG` overrides the artifact tag. Without the token,
+smoke mode regenerates the split locally (loudly, never a holdout score) and judged mode refuses to
+start. Nothing regenerates the split silently: the scoring inputs are the same artifact every
+participant trained against.
 
 The Colab launcher needs the Colab CLI: `uv tool install google-colab-cli`, then an authenticated
 `colab` account (`colab sessions` verifies it).
@@ -80,7 +89,7 @@ The Colab launcher needs the Colab CLI: `uv tool install google-colab-cli`, then
 | `colab/run_on_colab.sh` | Local launcher: pins the current commit, runs `colab run --gpu T4`, downloads the results archive, and stops the VM. |
 | `colab/run_evaluation.py` | The script that runs on the fresh VM: clone, setup, holdout verification, vLLM check, full baseline/batch, leaderboard, environment report, archive. |
 | `colab/check_runtime.sh` | Fails loudly (with the exact Colab instruction) unless a GPU with compute capability ≥ 7.5 is attached; checks the harness interpreter (`.venv/bin/python`, falling back to `python3` before setup) and prints VRAM, driver and compute capability. |
-| `colab/setup_colab.sh` | Installs `uv` if needed, creates the 3.11 venv, installs `-e ".[dev,gpu]"`, `datasets`, `inspect-ai` and the LiveBench git package, asserts CUDA is visible, prints resolved versions, and prepares the 70/30 train/holdout split when `data/split_manifest.json` is missing. **Idempotent**: a marker keyed to `pyproject.toml` and this script makes a second run a no-op. |
+| `colab/setup_colab.sh` | Installs `uv` if needed, creates the 3.11 venv, installs the pinned evaluator stack (extras, then LiveBench, then the restored pins), asserts CUDA is visible, and prints resolved versions. Nothing data-related: the split comes from the published artifact. **Idempotent**: a marker keyed to `pyproject.toml` and this script (which pins the `inspect_evals` commit) makes a second run a no-op and reinstalls on a pin bump. |
 | `colab/run_eval.sh` | The thin in-VM wrapper: `validate`, `validate-all`, `baseline`, `run <team>`, `run-all`, `leaderboard`, with `--smoke-test` passthrough, always against `configs/challenge.colab-t4.yaml`. |
 | `colab/check_server.py` | Starts `vllm serve` once, waits for `/health` and the served model, prints peak VRAM, tears the process group down. This is the "does the model load on this card" check. |
 | `colab/link_results.sh` | Optional for a long-lived manual session: symlinks `results/` into a mounted Google Drive folder. `run_on_colab.sh` already archives and downloads results. |
@@ -141,8 +150,9 @@ then `run-all --force --continue-on-error` to re-score every team in the new ses
 ## Organizer judging-day runbook (SPEC.md §6.4)
 
 ```bash
-# 1. Prepare the deterministic 70/30 train/holdout split and prove it is disjoint
-make data
+# 1. Download the frozen published split and prove it is intact
+export HF_TOKEN=...   # read access to the private holdout repository
+python -m hackathon_eval.data download --config configs/challenge.colab-t4.yaml
 make data-verify
 
 # 2. Freeze configs/challenge.yaml and verify GPU is idle
@@ -185,10 +195,10 @@ current `challenge.yaml`, so freezing the config and regenerating is the authori
 SPEC.md                      the engineering contract, verbatim
 pyproject.toml               Python 3.11 pinned; gpu / livebench / data / train extras
 configs/challenge.yaml       the rules, weights and limits (SPEC.md §3.1, verbatim)
-configs/splits.yaml          seed and train ratio for `make data`
-data/                        generated train/holdout split (only data/README.md is tracked)
+configs/splits.yaml          seed and train ratio for a local regeneration
+data/                        downloaded (or regenerated) split; only data/README.md is tracked
 training/                    training starter: train.py, train.ipynb, README
-tools/load_split.py          standard-library JSONL loader
+tools/load_split.py          thin CLI over the harness split loader
 configs/challenge.colab-t4.yaml  the T4 profile: dtype float16, gpu_memory_utilization 0.90
 submissions/_template/       copyable participant manifest
 submissions/team_example/    an example whose weights are deliberately absent

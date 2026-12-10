@@ -184,6 +184,9 @@ class LiveBenchSettings(StrictModel):
     categories: list[str]
     max_connections: int = Field(ge=1)
     holdout_ids_path: str | None = None
+    # Hub revision per category dataset. Pinned revisions are what makes the split frozen:
+    # a rotation upstream changes nothing for a split prepared at a pinned revision.
+    revisions: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("release_date", mode="before")
     @classmethod
@@ -208,6 +211,17 @@ class LiveBenchSettings(StrictModel):
             raise ValueError("benchmarks.livebench.categories must name at least one category")
         if len(set(value)) != len(value):
             raise ValueError("benchmarks.livebench.categories must not repeat a category")
+        return value
+
+    @field_validator("revisions")
+    @classmethod
+    def _revisions(cls, value: dict[str, str]) -> dict[str, str]:
+        for category, revision in value.items():
+            if not PINNED_REVISION_PATTERN.fullmatch(revision):
+                raise ValueError(
+                    f"benchmarks.livebench.revisions.{category}: {revision!r} is not a "
+                    "7-40 hex character Hub revision"
+                )
         return value
 
 
@@ -259,6 +273,34 @@ class ScoringSettings(StrictModel):
         return self
 
 
+class DataArtifactSettings(StrictModel):
+    """The published frozen split on the Hugging Face Hub: the artifact every consumer loads.
+
+    ``tag`` names the Hub refs (both repositories carry the same tag) that pin the split. The
+    judge downloads this artifact instead of regenerating the split, so scoring inputs stop
+    depending on when a machine was provisioned.
+    """
+
+    train_repo: str
+    holdout_repo: str
+    tag: str
+
+    @field_validator("train_repo", "holdout_repo")
+    @classmethod
+    def _repo_shape(cls, value: str) -> str:
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", value.strip()):
+            raise ValueError("must be an org/user and repository name, e.g. org/split-train")
+        return value.strip()
+
+    @field_validator("holdout_repo")
+    @classmethod
+    def _repos_differ(cls, value: str, info: Any) -> str:
+        train = (info.data.get("train_repo") or "").strip()
+        if train and value.strip() == train:
+            raise ValueError("train and holdout repositories must differ")
+        return value.strip()
+
+
 class ChallengeConfig(StrictModel):
     """The single source of truth for rules, base models, weights and limits (SPEC.md §3.1)."""
 
@@ -267,6 +309,7 @@ class ChallengeConfig(StrictModel):
     decoding: DecodingSettings
     benchmarks: BenchmarksSettings
     scoring: ScoringSettings
+    data_artifact: DataArtifactSettings | None = None
 
     @classmethod
     def load(cls, path: Path | str | None = None) -> ChallengeConfig:

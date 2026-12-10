@@ -3,22 +3,27 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from hackathon_eval.config import ChallengeConfig
 from hackathon_eval.data import (
     DataError,
     _file_entry,
+    download_split,
     flatten_record,
     load_split,
-    push_to_hub,
+    publish_split,
     split_records,
-    verify_splits,
     write_jsonl,
     write_parquet,
 )
 from hackathon_eval.runners.sanity_runner import mmlu_id
+from support import challenge_dict
 
 
 def _records(count: int, category: str = "livebench_data_analysis") -> list[dict]:
@@ -59,65 +64,6 @@ def test_mmlu_id_is_stable_and_uses_all_fields():
     assert first.startswith("mmlu:")
 
 
-def _write_split_tree(root: Path, *, overlap: bool = False) -> None:
-    train = [
-        {
-            "id": "train-1",
-            "split": "train",
-            "source": "livebench/data_analysis",
-            "category": "data_analysis",
-        },
-        {
-            "id": "train-2",
-            "split": "train",
-            "source": "livebench/data_analysis",
-            "category": "data_analysis",
-        },
-    ]
-    holdout = [
-        {
-            "id": "holdout-1",
-            "split": "holdout",
-            "source": "livebench/data_analysis",
-            "category": "data_analysis",
-        }
-    ]
-    if overlap:
-        holdout.append(dict(train[0], split="holdout"))
-
-    train_path = root / "train" / "data_analysis.jsonl"
-    holdout_path = root / "holdout" / "data_analysis.jsonl"
-    write_jsonl(train_path, train)
-    write_jsonl(holdout_path, holdout)
-
-    manifest = {
-        "version": 1,
-        "seed": 42,
-        "train_ratio": 0.7,
-        "holdout_ratio": 0.3,
-        "counts": {"train": len(train), "holdout": len(holdout)},
-        "files": {
-            "train": [_file_entry(train_path, len(train))],
-            "holdout": [_file_entry(holdout_path, len(holdout))],
-        },
-    }
-    (root / "split_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-
-
-def test_verify_accepts_a_disjoint_tree(tmp_path):
-    _write_split_tree(tmp_path)
-    summary = verify_splits(tmp_path)
-    assert summary["train"] == 2
-    assert summary["holdout"] == 1
-    assert summary["train_pct"] == pytest.approx(200 / 3)
-
-
-def test_verify_rejects_an_id_in_both_splits(tmp_path):
-    _write_split_tree(tmp_path, overlap=True)
-    with pytest.raises(DataError, match="both splits"):
-        verify_splits(tmp_path)
-
-
 def test_load_split_requires_an_explicit_holdout_opt_in(tmp_path):
     (tmp_path / "train").mkdir()
     (tmp_path / "holdout").mkdir()
@@ -135,6 +81,16 @@ def test_load_split_requires_an_explicit_holdout_opt_in(tmp_path):
         load_split("holdout", root=tmp_path)
     holdout = load_split("holdout", allow_holdout=True, root=tmp_path)
     assert [record["id"] for record in holdout] == ["b"]
+
+
+def test_load_split_rejects_a_record_with_the_wrong_label(tmp_path):
+    (tmp_path / "train").mkdir()
+    write_jsonl(
+        tmp_path / "train" / "mmlu.jsonl",
+        [{"id": "a", "split": "holdout", "category": "mmlu"}],
+    )
+    with pytest.raises(DataError, match="not marked"):
+        load_split("train", root=tmp_path)
 
 
 def test_flatten_record_is_stable_and_json_encodes_nested_values():
@@ -182,21 +138,324 @@ def test_write_parquet_roundtrips_the_flat_schema(tmp_path):
     assert dataset[0]["task_type"] == "multiple_choice"
 
 
-def test_push_to_hub_refuses_the_same_repository():
-    with pytest.raises(DataError, match="different repositories"):
-        push_to_hub(train_repo="me/data", holdout_repo="me/data")
+# --------------------------------------------------------------------------- pinned revisions
 
 
-def test_push_to_hub_requires_a_prepared_split(tmp_path):
-    with pytest.raises(DataError, match="prepare"):
-        push_to_hub(output_dir=tmp_path, train_repo="me/train", holdout_repo="me/holdout")
+@pytest.fixture
+def fake_datasets(monkeypatch):
+    captured: dict[str, object] = {}
+
+    def load_dataset(name, split=None, revision=None, **kwargs):
+        captured["name"] = name
+        captured["revision"] = revision
+        return [
+            {
+                "question_id": "q1",
+                "turns": ["do the thing"],
+                "task": "task_one",
+                "task_prompt": None,
+                "instruction_id_list": [],
+                "kwargs": [],
+                "ground_truth": None,
+                "livebench_release_date": "2024-06-01",
+                "livebench_removal_date": None,
+            }
+        ]
+
+    module = types.ModuleType("datasets")
+    module.load_dataset = load_dataset
+    monkeypatch.setitem(sys.modules, "datasets", module)
+    return captured
 
 
-def test_load_split_rejects_a_record_with_the_wrong_label(tmp_path):
-    (tmp_path / "train").mkdir()
-    write_jsonl(
-        tmp_path / "train" / "mmlu.jsonl",
-        [{"id": "a", "split": "holdout", "category": "mmlu"}],
+def test_livebench_records_download_at_the_pinned_revision(fake_datasets):
+    config = ChallengeConfig.model_validate(
+        challenge_dict(
+            **{"benchmarks__livebench__categories": ["instruction_following"],
+               "benchmarks__livebench__revisions": {"instruction_following": "0abc123"}}
+        )
     )
-    with pytest.raises(DataError, match="not marked"):
-        load_split("train", root=tmp_path)
+    from hackathon_eval.data import livebench_records
+
+    records = livebench_records(config)
+    assert fake_datasets["revision"] == "0abc123"
+    assert records[0]["id"] == "livebench:instruction_following:q1"
+
+
+# --------------------------------------------------------------------------- publish / download
+
+
+class _FakeHfApi:
+    """Records every call; snapshot_download replays the uploaded bytes.
+
+    State lives on the class so consecutive publish runs (the tag-refusal test) and pre-seeded
+    infos (the public-holdout refusal test) work against the same fake Hub.
+    """
+
+    repos: dict[str, bool] = {}
+    files: dict[str, dict[str, bytes]] = {}
+    tags: dict[str, list[str]] = {}
+    dataset_infos: dict[str, SimpleNamespace] = {}
+    last: _FakeHfApi | None = None
+
+    def __init__(self, token=None):
+        self.token = token
+        _FakeHfApi.last = self
+
+    def dataset_info(self, repo_id):
+        info = self.dataset_infos.get(repo_id)
+        if info is None:
+            raise LookupError(repo_id)
+        return info
+
+    def create_repo(self, repo_id, repo_type=None, private=False, exist_ok=False):
+        self.repos[repo_id] = private
+        self.files.setdefault(repo_id, {})
+
+    def list_repo_refs(self, repo_id, repo_type=None):
+        return SimpleNamespace(
+            tags=[SimpleNamespace(tag=t) for t in self.tags.get(repo_id, [])]
+        )
+
+    def upload_file(self, path_or_fileobj, path_in_repo, repo_id, repo_type=None, **kwargs):
+        if isinstance(path_or_fileobj, (str, Path)):
+            data = Path(path_or_fileobj).read_bytes()
+        elif isinstance(path_or_fileobj, bytes):
+            data = path_or_fileobj
+        else:
+            data = path_or_fileobj.read()
+        self.files.setdefault(repo_id, {})[path_in_repo] = data
+
+    def create_tag(self, repo_id, repo_type=None, tag=None, **kwargs):
+        self.tags.setdefault(repo_id, []).append(tag)
+
+    def snapshot_download(self, repo_id, repo_type=None, revision=None, local_dir=None):
+        for name, data in self.files[repo_id].items():
+            path = Path(local_dir) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return str(local_dir)
+
+
+def use_fake_hub(monkeypatch) -> None:
+    """Stub HfApi for publish/download. Call after tree building: the real ``datasets``
+    package imports huggingface_hub internals while writing parquet fixtures."""
+    module = types.ModuleType("huggingface_hub")
+    module.HfApi = _FakeHfApi
+    monkeypatch.setitem(sys.modules, "huggingface_hub", module)
+    monkeypatch.setattr(
+        _FakeHfApi, "repos", {}, raising=False
+    )
+    _FakeHfApi.files = {}
+    _FakeHfApi.tags = {}
+    _FakeHfApi.dataset_infos = {}
+    _FakeHfApi.last = None
+    monkeypatch.setattr(
+        _FakeHfApi, "files", {}, raising=False
+    )
+    monkeypatch.setattr(
+        _FakeHfApi, "tags", {}, raising=False
+    )
+    monkeypatch.setattr(
+        _FakeHfApi, "dataset_infos", {}, raising=False
+    )
+    monkeypatch.setattr(_FakeHfApi, "last", None, raising=False)
+
+
+def _write_full_split_tree(root: Path) -> None:
+    """A tiny but complete split tree: hashes, parquet, private manifest, id lists."""
+    pytest.importorskip("datasets")
+    train = _records(2, category="mmlu")
+    holdout = _records(1, category="mmlu")
+    for record in holdout:
+        record["id"] = "mmlu:100"  # disjoint from the train ids
+    for record in train + holdout:
+        record["source"] = "cais/mmlu"
+    for record in train:
+        record["split"] = "train"
+    for record in holdout:
+        record["split"] = "holdout"
+    write_jsonl(root / "train" / "mmlu.jsonl", train)
+    write_jsonl(root / "holdout" / "mmlu.jsonl", holdout)
+    write_parquet(root / "train.parquet", train)
+    write_parquet(root / "holdout.parquet", holdout)
+
+    eval_items = [
+        {
+            "id": record["id"],
+            "split": "holdout",
+            "prompt": "p",
+            "verifier": "multiple_choice",
+            "expected": "A",
+            "category": "mmlu",
+            "task_type": "multiple_choice",
+        }
+        for record in holdout
+    ]
+    write_jsonl(root / "holdout" / "private_holdout.jsonl", eval_items)
+    (root / "holdout" / "livebench_ids.json").write_text(
+        json.dumps({"instruction_following": ["if1"], "data_analysis": ["da1"]}), encoding="utf-8"
+    )
+    (root / "holdout" / "mmlu_ids.json").write_text(
+        json.dumps([record["id"] for record in holdout]), encoding="utf-8"
+    )
+
+    holdout_entries = [_file_entry(root / "holdout" / "mmlu.jsonl", len(holdout))]
+    private = {
+        "version": 1,
+        "seed": 42,
+        "ids": {"mmlu": [record["id"] for record in holdout], "livebench": {}},
+        "files": {
+            "holdout": holdout_entries,
+            "eval": _file_entry(root / "holdout" / "private_holdout.jsonl", len(eval_items)),
+            "livebench_ids": str(root / "holdout" / "livebench_ids.json"),
+            "mmlu_ids": str(root / "holdout" / "mmlu_ids.json"),
+        },
+    }
+    (root / "holdout" / "manifest.json").write_text(json.dumps(private), encoding="utf-8")
+
+    manifest = {
+        "version": 1,
+        "seed": 42,
+        "train_ratio": 0.7,
+        "holdout_ratio": 0.3,
+        "counts": {"train": len(train), "holdout": len(holdout)},
+        "files": {
+            "train": [_file_entry(root / "train" / "mmlu.jsonl", len(train))],
+            "holdout": holdout_entries,
+            "parquet": [
+                _file_entry(root / "train.parquet", len(train)),
+                _file_entry(root / "holdout.parquet", len(holdout)),
+            ],
+        },
+    }
+    (root / "split_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_publish_uploads_everything_tags_both_and_survives_the_round_trip(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    _write_full_split_tree(root)
+    use_fake_hub(monkeypatch)
+    info = publish_split(
+        output_dir=root,
+        train_repo="me/train",
+        holdout_repo="me/holdout",
+        tag="split-v1",
+    )
+    api = _FakeHfApi.last
+    assert api is not None
+    assert api.repos == {"me/train": False, "me/holdout": True}
+    assert api.tags == {"me/train": ["split-v1"], "me/holdout": ["split-v1"]}
+    train_paths = set(api.files["me/train"])
+    holdout_paths = set(api.files["me/holdout"])
+    assert train_paths == {
+        "split_manifest.json",
+        "data/train-00000-of-00001.parquet",
+        "splits/mmlu.jsonl",
+        "README.md",
+    }
+    assert holdout_paths == {
+        "data/holdout-00000-of-00001.parquet",
+        "holdout_manifest.json",
+        "ids/livebench_ids.json",
+        "ids/mmlu_ids.json",
+        "ids/private_holdout.jsonl",
+        "splits/mmlu.jsonl",
+        "README.md",
+    }
+    assert info["train_rows"] == 2 and info["holdout_rows"] == 1
+    assert "split-v1" in (api.files["me/train"]["README.md"]).decode()
+
+
+def test_publish_refuses_a_tag_that_already_exists(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    _write_full_split_tree(root)
+    use_fake_hub(monkeypatch)
+    publish_split(output_dir=root, train_repo="me/train", holdout_repo="me/holdout", tag="split-v1")
+    with pytest.raises(DataError, match="already carries tag"):
+        publish_split(
+            output_dir=root, train_repo="me/train", holdout_repo="me/holdout", tag="split-v1"
+        )
+
+
+def test_publish_refuses_a_public_holdout_repository(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    _write_full_split_tree(root)
+    use_fake_hub(monkeypatch)
+    _FakeHfApi.dataset_infos["me/holdout"] = SimpleNamespace(private=False)
+    with pytest.raises(DataError, match="already exists and is public"):
+        publish_split(output_dir=root, train_repo="me/train", holdout_repo="me/holdout", tag="v1")
+
+
+def test_publish_requires_a_prepared_split(tmp_path):
+    with pytest.raises(DataError, match="prepare"):
+        publish_split(
+            output_dir=tmp_path, train_repo="me/train", holdout_repo="me/holdout", tag="v1"
+        )
+
+
+def test_publish_refuses_the_same_repository(tmp_path):
+    with pytest.raises(DataError, match="different repositories"):
+        publish_split(output_dir=tmp_path, train_repo="me/data", holdout_repo="me/data", tag="v1")
+
+
+def _artifact_config() -> ChallengeConfig:
+    return ChallengeConfig.model_validate(
+        challenge_dict(
+            **{
+                "data_artifact": {
+                    "train_repo": "me/train",
+                    "holdout_repo": "me/holdout",
+                    "tag": "split-v1",
+                }
+            }
+        )
+    )
+
+
+def test_download_reassembles_the_tree_and_verifies(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    _write_full_split_tree(root)
+    use_fake_hub(monkeypatch)
+    publish_split(output_dir=root, train_repo="me/train", holdout_repo="me/holdout", tag="split-v1")
+
+    fresh = tmp_path / "fresh"
+    info = download_split(_artifact_config(), output_dir=fresh)
+    assert (fresh / "split_manifest.json").is_file()
+    assert (fresh / "train.parquet").is_file()
+    assert (fresh / "train" / "mmlu.jsonl").is_file()
+    assert (fresh / "holdout.parquet").is_file()
+    assert (fresh / "holdout" / "mmlu.jsonl").is_file()
+    assert (fresh / "holdout" / "manifest.json").is_file()
+    assert (fresh / "holdout" / "private_holdout.jsonl").is_file()
+    assert info["summary"]["train"] == 2 and info["summary"]["holdout"] == 1
+
+
+def test_download_skips_hub_housekeeping_files(tmp_path, monkeypatch):
+    """.gitattributes and the card never land in the assembled tree."""
+    root = tmp_path / "data"
+    _write_full_split_tree(root)
+    use_fake_hub(monkeypatch)
+    publish_split(output_dir=root, train_repo="me/train", holdout_repo="me/holdout", tag="split-v1")
+    _FakeHfApi.files["me/train"][".gitattributes"] = b"* text=auto"
+    _FakeHfApi.files["me/holdout"][".gitattributes"] = b"* text=auto"
+    fresh = tmp_path / "fresh"
+    download_split(_artifact_config(), output_dir=fresh)
+    assert not (fresh / ".gitattributes").exists()
+    assert not (fresh / "README.md").exists()
+
+
+def test_download_requires_an_artifact(tmp_path):
+    config = ChallengeConfig.model_validate(challenge_dict())
+    with pytest.raises(DataError, match="data_artifact"):
+        download_split(config, output_dir=tmp_path)
+
+
+def test_download_accepts_a_tag_override(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    _write_full_split_tree(root)
+    use_fake_hub(monkeypatch)
+    publish_split(output_dir=root, train_repo="me/train", holdout_repo="me/holdout", tag="split-v1")
+    fresh = tmp_path / "fresh"
+    info = download_split(_artifact_config(), output_dir=fresh, tag="split-v1")
+    assert info["artifact"]["tag"] == "split-v1"

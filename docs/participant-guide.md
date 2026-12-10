@@ -19,28 +19,37 @@ string that appears on the leaderboard for transparency, and nothing validates i
 
 ## 2. Use the shared data split
 
-The harness evaluates the same sources you can train on. `make data` downloads them and writes a
-deterministic 70/30 split:
+The training data is a **published, frozen artifact** on the Hugging Face Hub — not something every
+machine regenerates. Load it by tag so you train on exactly the rows the judge scores against:
+
+```python
+from datasets import load_dataset
+
+train = load_dataset("ButterHost/hackathon-sub1b-train", revision="split-v1", split="train")
+train_mmlu = train.filter(lambda row: row["category"] == "mmlu")
+```
 
 | Partition | Share | Records | Where |
 | --- | --- | --- | --- |
-| Train | 70% | 315 | `data/train/` — public, safe to train on |
-| Holdout | 30% | 135 | `data/holdout/` — private, never train on it |
+| Train | 70% | 315 | `ButterHost/hackathon-sub1b-train` — public, safe to train on |
+| Holdout | 30% | 135 | `ButterHost/hackathon-sub1b-holdout` — private, never train on it |
 
-```python
-from hackathon_eval.data import load_split
+To work from a local checkout instead of the Hub (the judge does exactly this, and it lands the
+same bytes):
 
-train = load_split("train")
-train_mmlu = load_split("train", category="mmlu")
+```bash
+export HF_TOKEN=...   # only needed for the holdout side
+python -m hackathon_eval.data download --config configs/challenge.colab-t4.yaml
 ```
 
-Split your own train/validation set out of `data/train/`. The organizer holds `data/holdout/` back
-and scores the ranking on it; `load_split("holdout")` refuses to load without `allow_holdout=True`.
-Every record carries `"split": "train"` or `"split": "holdout"`, and `make data-verify` fails if an
-id appears in both partitions or a file changed. Do not commit or redistribute the holdout.
+which fills `data/` and verifies it: `data/train/` JSONL, `data/train.parquet`, and the public
+manifest. Split your own train/validation set out of the train partition. The organizer holds the
+holdout back and scores the ranking on it. Every record carries `"split": "train"` or
+`"split": "holdout"`, and verification fails if an id appears in both partitions or a file changed
+against the published manifest. Do not commit or redistribute the holdout.
 
-`data/train.parquet` and `data/holdout.parquet` hold the same rows in a flat Parquet schema, which is
-what Hugging Face loads fastest:
+The flat Parquet schema is what Hugging Face loads fastest; `reference`, `kwargs` and
+`instruction_id_list` are JSON-encoded strings:
 
 ```python
 from datasets import load_dataset

@@ -8,16 +8,16 @@
     "gpu_memory_mb": 15360,
     "driver_version": "580.82.07",
     "compute_capability": "7.5",
-    "boot_id": "294b72c1-2e6a-4440-82fd-5c807b1d331b"
+    "boot_id": "1fdcdd62-333b-47d4-a085-c1cd0da31eb9"
   },
   "smoke_test": false,
-  "config_fingerprint": "sha256:cd120ad9807decbc9353c6afe1fb49534fc508542c51c62e22e0404983dc9252",
+  "config_fingerprint": "sha256:247e8627e599041434eaafb0866ade003ecc255a936b5a8d5e110870157d9b42",
   "livebench_source": "inspect",
   "metrics": {
-    "livebench_avg": 0.38548611111111114,
+    "livebench_avg": 0.3415972222222222,
     "livebench_categories": {
-      "instruction_following": 0.4931944444444445,
-      "data_analysis": 0.2777777777777778
+      "instruction_following": 0.48319444444444437,
+      "data_analysis": 0.2
     },
     "livebench_samples": {
       "instruction_following": 60,
@@ -31,17 +31,17 @@
     "retention_accuracy": 0.4,
     "retention_scope": "holdout",
     "format_compliance_rate": 0.8333333333333334,
-    "median_tps": 99.1836103066241,
-    "p95_latency_sec": 10.42434580600002,
+    "median_tps": 99.23495944577073,
+    "p95_latency_sec": 10.350856388000011,
     "mean_completion_tokens": 571.9333333333333,
     "sanity_samples": 30,
-    "peak_vram_mb": 14048
+    "peak_vram_mb": 14056
   },
   "wall_clock_sec": {
-    "startup": 70.04708511900003,
-    "livebench": 406.998515171,
-    "sanity": 180.06945310499987,
-    "holdout": 1.3394000006883289e-05,
-    "total": 661.8088158930001
+    "startup": 72.04918670100005,
+    "livebench": 413.536601088,
+    "sanity": 187.47381978399994,
+    "holdout": 0.0006723389999478968,
+    "total": 677.9945124360002
   }
 }

@@ -21,6 +21,8 @@
 #   ALLOW_UNPUSHED=0             refuse to run when REF is not on a remote branch
 #   DRY_RUN=0                    print the colab command without allocating a VM
 #   COLAB_AUTH=                  optional --auth value (oauth2 or adc)
+#   HF_TOKEN=                    forwarded to the VM; read access to the private holdout repo
+#   DATA_TAG=                    forwarded to the VM; overrides the config's data_artifact tag
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,8 +46,27 @@ if [ -n "${COLAB_AUTH:-}" ]; then
   AUTH_FLAGS=(--auth="$COLAB_AUTH")
 fi
 
+# Forward judge secrets to the remote kernel. HF_TOKEN must have read access to the private
+# holdout repository; DATA_TAG overrides the artifact tag from the config.
+ENV_FLAGS=()
+for key in HF_TOKEN DATA_TAG; do
+  if [ -n "${!key:-}" ]; then
+    ENV_FLAGS+=(--env "$key=${!key}")
+  fi
+done
+DISPLAY_ENV_FLAGS=()
+for key in HF_TOKEN DATA_TAG; do
+  if [ -n "${!key:-}" ]; then
+    case "$key" in
+      HF_TOKEN) DISPLAY_ENV_FLAGS+=("--env HF_TOKEN=<redacted>") ;;
+      *) DISPLAY_ENV_FLAGS+=("--env $key=${!key}") ;;
+    esac
+  fi
+done
+
 if [ "${DRY_RUN:-0}" = "1" ]; then
   echo "colab run --gpu $GPU --timeout $TIMEOUT ${RUN_FLAGS[*]} -s $SESSION" \
+    "${DISPLAY_ENV_FLAGS[*]}" \
     "colab/run_evaluation.py $* --repo $REPO --ref $REF --workdir $REMOTE_WORKDIR"
   exit 0
 fi
@@ -84,6 +105,7 @@ colab "${AUTH_FLAGS[@]}" run \
   --gpu "$GPU" \
   --timeout "$TIMEOUT" \
   "${RUN_FLAGS[@]}" \
+  "${ENV_FLAGS[@]}" \
   -s "$SESSION" \
   colab/run_evaluation.py \
   "$@" \
