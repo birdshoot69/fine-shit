@@ -29,7 +29,7 @@ in `configs/challenge.yaml`). The baseline anchor stays the untouched instruct m
 
 The train/holdout split is a **published frozen artifact** on the Hugging Face Hub
 (`ButterHost/hackathon-sub1b-train`, public, and `ButterHost/hackathon-sub1b-holdout`, private,
-both tagged `split-v1`; seed 42). Scoring uses the 30% holdout, so the judged set is 60
+both tagged `split-v2`; seed 42). Scoring uses the 30% holdout, so the judged set is 60
 instruction-following, 45 data-analysis and 30 MMLU items. The judge downloads the artifact and
 verifies it; nothing regenerates the split at scoring time. If the holdout files are absent (a
 deviation, not the norm), the full source is scored instead (200 / 150 / 100) and the result

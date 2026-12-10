@@ -20,13 +20,16 @@ string that appears on the leaderboard for transparency, and nothing validates i
 ## 2. Use the shared data split
 
 The training data is a **published, frozen artifact** on the Hugging Face Hub — not something every
-machine regenerates. Load it by tag so you train on exactly the rows the judge scores against:
+machine regenerates. Load it by tag so you train on exactly the rows the judge scores against. The Parquet is
+chat-ready: the `messages` column is the JSON-encoded user/assistant pair (empty for
+instruction-following rows, which publish constraints only), so no local transformation is needed:
 
 ```python
+import json
 from datasets import load_dataset
 
-train = load_dataset("ButterHost/hackathon-sub1b-train", revision="split-v1", split="train")
-train_mmlu = train.filter(lambda row: row["category"] == "mmlu")
+train = load_dataset("ButterHost/hackathon-sub1b-train", revision="split-v2", split="train")
+sft_rows = [json.loads(m) for m in train["messages"] if m]
 ```
 
 | Partition | Share | Records | Where |

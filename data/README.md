@@ -1,15 +1,15 @@
 # Data splits
 
 The dataset is a **published artifact**: a frozen train/holdout split on the Hugging Face Hub,
-tagged `split-v1`, generated from pinned upstream revisions. Every consumer — participants, the
+tagged `split-v2`, generated from pinned upstream revisions. Every consumer — participants, the
 Colab judge, the web backend — loads the same bytes; nobody regenerates the split and hopes.
 `docs/dataset-audit.md` records why: the split logic is deterministic, but the LiveBench sources
 rotate, so a locally regenerated split is only stable while upstream is quiet.
 
 | Repository | Access | Contents |
 | --- | --- | --- |
-| `ButterHost/hackathon-sub1b-train` | public | 315 train rows (parquet + JSONL), public manifest |
-| `ButterHost/hackathon-sub1b-holdout` | private | 135 holdout rows (parquet + JSONL), holdout id lists, ground truth |
+| `ButterHost/hackathon-sub1b-train` | public | 315 chat-ready train rows (Parquet with baked `target`/`messages`) + public manifest |
+| `ButterHost/hackathon-sub1b-holdout` | private | holdout id lists + private manifest (scoring ground truth comes from upstream; the rows are not published) |
 
 ## Distribution
 
@@ -26,7 +26,7 @@ rotate, so a locally regenerated split is only stable while upstream is quiet.
 ```python
 from datasets import load_dataset
 
-train = load_dataset("ButterHost/hackathon-sub1b-train", revision="split-v1", split="train")
+train = load_dataset("ButterHost/hackathon-sub1b-train", revision="split-v2", split="train")
 ```
 
 The judge also downloads the full tree (JSONL, id lists, manifest) and verifies it:
@@ -36,7 +36,7 @@ export HF_TOKEN=...   # read access to the private holdout repository
 python -m hackathon_eval.data download --config configs/challenge.colab-t4.yaml
 ```
 
-**Local Parquet** (after `make data` or `data download`):
+**Local Parquet** (after `make data`, or `data download --rows`):
 
 ```python
 from datasets import load_dataset
@@ -65,7 +65,7 @@ regeneration reproduces the published split byte for byte as long as those Hub r
 ```bash
 make data          # regenerate locally from the pinned revisions
 make data-verify   # recompute hashes and prove the partitions are disjoint
-make data-publish TRAIN_REPO=... HOLDOUT_REPO=... TAG=split-v1
+make data-publish TRAIN_REPO=... HOLDOUT_REPO=... TAG=split-v2
                    # verify, upload (train public + holdout private), tag both, round-trip check
 ```
 
